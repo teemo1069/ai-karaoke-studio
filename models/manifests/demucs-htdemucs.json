@@ -1,0 +1,12 @@
+{
+  "model_id": "demucs-htdemucs-v4",
+  "architecture": "hybrid-transformer-demucs",
+  "adapter": "demucs",
+  "checkpoint": "htdemucs",
+  "code_license": "MIT",
+  "weight_license": "MIT",
+  "commercial_use": true,
+  "modes": ["two_stem", "four_stem"],
+  "tiers": ["fast", "studio"],
+  "enabled": true
+}

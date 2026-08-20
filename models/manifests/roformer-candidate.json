@@ -1,0 +1,12 @@
+{
+  "model_id": "roformer-vocal-candidate",
+  "architecture": "mel-band-roformer",
+  "adapter": "roformer",
+  "checkpoint": null,
+  "code_license": "REVIEW_REQUIRED",
+  "weight_license": "REVIEW_REQUIRED",
+  "commercial_use": false,
+  "modes": ["two_stem"],
+  "tiers": ["studio"],
+  "enabled": false
+}
