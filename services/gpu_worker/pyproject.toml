@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "ai-karaoke-worker"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["pydantic>=2.10,<3"]
+dependencies = ["pydantic>=2.13.4,<3"]
 
 [project.optional-dependencies]
 demucs = ["demucs==4.0.1", "torch>=2.4,<3"]
