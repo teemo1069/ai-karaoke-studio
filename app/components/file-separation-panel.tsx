@@ -86,13 +86,13 @@ export function FileSeparationPanel() {
       {localUrl && <audio className="source-player" controls preload="metadata" src={localUrl} />}
     </article>
     <article className="panel settings-panel">
-      <div className="panel-heading"><span className="step-number">02</span><div><h2>分離設定</h2><p>這裡是完整檔案分離，不影響即時 KTV</p></div></div>
+      <div className="panel-heading"><span className="step-number">02</span><div><h2>分離設定</h2><p>選擇品質與音軌</p></div></div>
       <fieldset><legend>品質</legend><div className="segmented"><button type="button" className={tier === "fast" ? "active" : ""} onClick={() => setTier("fast")}>快速</button><button type="button" className={tier === "studio" ? "active" : ""} onClick={() => setTier("studio")}>Studio</button></div></fieldset>
       <fieldset><legend>輸出音軌</legend><div className="segmented"><button type="button" className={mode === "two_stem" ? "active" : ""} onClick={() => setMode("two_stem")}>人聲＋伴奏</button><button type="button" className={mode === "four_stem" ? "active" : ""} onClick={() => setMode("four_stem")}>四軌</button></div></fieldset>
       <button className="primary-action" type="button" disabled={!file || busy} onClick={startSeparation}>{busy ? "正在建立任務…" : "開始 AI 分離"}</button>
     </article>
     <article className="panel status-panel">
-      <div className="panel-heading"><span className="step-number">03</span><div><h2>處理狀態</h2><p>任務離開頁面後仍會保留</p></div></div>
+      <div className="panel-heading"><span className="step-number">03</span><div><h2>處理狀態</h2><p>即時顯示進度</p></div></div>
       {!job && !busy && <div className="empty-state">尚未建立分離任務</div>}
       {busy && <div className="progress-block"><div className="progress-meta"><span>上傳原始檔</span><strong>{uploadProgress}%</strong></div><div className="progress-track"><span style={{ width: `${uploadProgress}%` }} /></div></div>}
       {job && <div className="progress-block"><div className="progress-meta"><span>{statusLabels[job.status] ?? job.stage}</span><strong>{job.progress}%</strong></div><div className="progress-track"><span style={{ width: `${job.progress}%` }} /></div><dl className="job-meta"><div><dt>任務</dt><dd>{job.id.slice(0, 8)}</dd></div><div><dt>模式</dt><dd>{job.requestedTier} / {job.requestedMode}</dd></div><div><dt>模型</dt><dd>{job.resolvedModel ?? "等待路由"}</dd></div></dl>{job.status === "queued" && <p className="notice">任務已進入 GPU 處理佇列。</p>}</div>}

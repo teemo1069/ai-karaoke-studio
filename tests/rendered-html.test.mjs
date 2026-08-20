@@ -30,7 +30,7 @@ test("renders the AI Karaoke Studio product shell", async () => {
   assert.equal(response.headers.get("x-frame-options"), "DENY");
   assert.match(response.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/);
   const html = await response.text();
-  assert.match(html, /<title>AI 歌唱劇場｜即時 KTV 與音軌分離<\/title>/i);
+  assert.match(html, /<title>AI Karaoke｜即時伴唱與音軌分離<\/title>/i);
   assert.match(html, /即時 AI KTV/);
-  assert.match(html, /AI 檔案分離/);
+  assert.match(html, /AI 音軌分離/);
 });

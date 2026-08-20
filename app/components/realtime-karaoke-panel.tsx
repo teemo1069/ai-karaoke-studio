@@ -110,22 +110,22 @@ export function RealtimeKaraokePanel() {
   const running = status === "connecting" || status === "buffering" || status === "running";
   return <section className="realtime-workspace">
     <article className="panel realtime-guide">
-      <div className="panel-heading"><span className="step-number">01</span><div><h2>準備播放來源</h2><p>先在另一個分頁打開 YouTube 或 KTV 影片</p></div></div>
+      <div className="panel-heading"><span className="step-number">01</span><div><h2>選擇歌曲</h2><p>開啟歌曲播放分頁</p></div></div>
       <ol className="instruction-list"><li>點擊下方按鈕</li><li>分享視窗選擇正在播放歌曲的分頁</li><li>一定要勾選「分享分頁音訊」</li><li>允許麥克風後戴上耳機</li></ol>
       <button type="button" className="secondary-action" onClick={prepareSources} disabled={preparing || running}>{preparing ? "正在取得權限…" : sourcesReady ? "重新選擇來源" : "允許分頁音訊與麥克風"}</button>
     </article>
 
     <article className="panel source-panel">
-      <div className="panel-heading"><span className="step-number">02</span><div><h2>音訊來源</h2><p>原始歌曲會送往即時 AI，只回傳伴奏</p></div></div>
+      <div className="panel-heading"><span className="step-number">02</span><div><h2>音訊來源</h2><p>歌曲＋麥克風</p></div></div>
       <div className="source-check"><span className={sourcesReady ? "source-dot ready" : "source-dot"} /><div><strong>分頁伴奏來源</strong><small>{musicLabel}</small></div></div>
       <div className="source-check"><span className={sourcesReady ? "source-dot ready" : "source-dot"} /><div><strong>你的麥克風</strong><small>{microphoneLabel}</small></div></div>
       <p className="headphone-warning">請使用耳機，避免伴奏重新進入麥克風造成回授。</p>
     </article>
 
     <article className="panel realtime-control">
-      <div className="panel-heading"><span className="step-number">03</span><div><h2>即時 AI 引擎</h2><p>採用約 {config?.bufferSeconds ?? 4} 秒前置緩衝，確保是真正模型推論</p></div></div>
+      <div className="panel-heading"><span className="step-number">03</span><div><h2>AI 伴唱</h2><p>約 {config?.bufferSeconds ?? 4} 秒啟動</p></div></div>
       <div className="engine-state"><div><span className={`engine-light ${status}`} /><strong>{statusText[status]}</strong><small>{detail || config?.modelFamily || "等待來源"}</small></div>{latency !== null && <b>{latency} ms</b>}</div>
-      {config && !config.enabled && <p className="service-notice"><strong>即時 AI 程式已完成，GPU 尚未綁定</strong><span>{config.reason}</span></p>}
+      {config && !config.enabled && <p className="service-notice"><strong>即時伴唱準備中</strong><span>音軌分離功能可正常使用</span></p>}
       <div className="action-row"><button type="button" className="primary-action" disabled={!sourcesReady || !config?.enabled || running} onClick={startRealtimeAi}>開始即時 AI</button><button type="button" className="stop-action" disabled={!running} onClick={stopRealtimeAi}>停止</button></div>
       {error && <p className="error-message">{error}</p>}
     </article>
