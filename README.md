@@ -2,6 +2,9 @@
 
 AI Karaoke Studio 是一套真正使用音樂來源分離模型的即時 KTV 與檔案分離系統。產品分為兩個獨立工作區：即時 AI KTV 擷取其他分頁音訊並以 GPU 滑動視窗持續產生伴奏；AI 檔案分離則處理完整歌曲並輸出高品質 stems。
 
+- GitHub Pages：<https://teemo1069.github.io/ai-karaoke-studio/>
+- 完整網站：<https://ai-karaoke-studio.teem0.chatgpt.site>
+
 ## 現有能力
 
 - 音訊／影片上傳與 250MB 限制
