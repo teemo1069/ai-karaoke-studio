@@ -3,7 +3,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { LOCAL_AI_SAMPLE_RATE, safeDownloadName } from "@/packages/audio-engine/src/local-audio";
 import type { LocalSeparationMode, LocalSeparatorRequest, LocalSeparatorResponse } from "@/packages/audio-engine/src/local-separator-protocol";
-import LocalSeparatorWorker from "@/packages/audio-engine/src/local-separator.worker.ts?worker&inline";
 
 type Phase = "idle" | "decoding" | "model" | "separating" | "encoding" | "ready";
 type OutputStem = "vocals" | "instrumental" | "drums" | "bass" | "other";
@@ -90,7 +89,7 @@ export function FileSeparationPanel() {
       const left = new Float32Array(audio.getChannelData(0));
       const right = new Float32Array(audio.numberOfChannels > 1 ? audio.getChannelData(1) : audio.getChannelData(0));
       const requestId = createRequestId();
-      const worker = new LocalSeparatorWorker({ name: "local-ai-separator" });
+      const worker = new Worker("/workers/local-separator.js", { type: "module", name: "local-ai-separator" });
       workerRef.current = worker;
       worker.onmessage = (event: MessageEvent<LocalSeparatorResponse>) => handleWorkerMessage(event.data, requestId, file.name);
       worker.onerror = (event) => {

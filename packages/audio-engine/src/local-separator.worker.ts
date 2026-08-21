@@ -1,5 +1,4 @@
 import * as ort from "onnxruntime-web/webgpu";
-import ortWasmUrl from "onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url";
 import { CONSTANTS, DemucsProcessor, type SeparationResult } from "demucs-web";
 import { encodeStereoWav, mixInstrumental } from "./local-audio";
 import {
@@ -38,7 +37,9 @@ async function initialize(): Promise<void> {
     const hardwareConcurrency = scope.navigator.hardwareConcurrency || 2;
     ort.env.wasm.numThreads = scope.crossOriginIsolated ? Math.min(4, hardwareConcurrency) : 1;
     ort.env.wasm.proxy = false;
-    ort.env.wasm.wasmPaths = { wasm: new URL(ortWasmUrl, scope.origin || LOCAL_MODEL_URL).href };
+    ort.env.wasm.wasmPaths = {
+      wasm: new URL("/wasm/ort-wasm-simd-threaded.asyncify.wasm", scope.origin || LOCAL_MODEL_URL).href,
+    };
 
     const supportsWebGpu = "gpu" in scope.navigator;
     const nextProcessor = new DemucsProcessor({

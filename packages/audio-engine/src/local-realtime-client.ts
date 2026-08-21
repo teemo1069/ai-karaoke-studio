@@ -1,6 +1,5 @@
 import { LOCAL_AI_SEGMENT_SAMPLES } from "./local-audio";
 import type { LocalSeparatorRequest, LocalSeparatorResponse } from "./local-separator-protocol";
-import LocalSeparatorWorker from "./local-separator.worker.ts?worker&inline";
 import type { RealtimeClientStatus } from "./realtime-client";
 
 export type LocalRealtimeClientOptions = {
@@ -63,7 +62,7 @@ export class LocalRealtimeAiClient {
     this.musicSource.connect(this.captureNode).connect(this.silent).connect(context.destination);
     this.captureNode.port.onmessage = (event: MessageEvent<ArrayBuffer>) => this.capture(event.data);
 
-    const worker = new LocalSeparatorWorker({ name: "local-ai-realtime" });
+    const worker = new Worker("/workers/local-separator.js", { type: "module", name: "local-ai-realtime" });
     this.worker = worker;
     worker.onmessage = (event: MessageEvent<LocalSeparatorResponse>) => this.handleWorkerMessage(event.data);
     worker.onerror = (event) => this.fail(event.message?.trim() ? `本機 AI 啟動失敗：${event.message}` : "本機 AI Worker 啟動失敗。");

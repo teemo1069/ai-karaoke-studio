@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
+import { readdir, stat } from "node:fs/promises";
 import test from "node:test";
 
 test("renders the AI Karaoke Studio product shell", async () => {
+  const wasm = await stat(new URL("../dist/client/wasm/ort-wasm-simd-threaded.asyncify.wasm", import.meta.url));
+  assert.ok(wasm.size > 20 * 1024 * 1024);
+  const aiWorker = await stat(new URL("../dist/client/workers/local-separator.js", import.meta.url));
+  assert.ok(aiWorker.size > 100 * 1024 && aiWorker.size < 1024 * 1024);
+  const serverFiles = await readdir(new URL("../dist/server", import.meta.url), { recursive: true });
+  assert.equal(serverFiles.some((path) => path.endsWith(".wasm")), false);
+
   const workerUrl = new URL("../dist/server/index.js", import.meta.url);
   workerUrl.searchParams.set("test", `${process.pid}-${Date.now()}`);
   const { default: worker } = await import(workerUrl.href);
@@ -48,4 +56,5 @@ test("renders the AI Karaoke Studio product shell", async () => {
     { waitUntil() {}, passThroughOnException() {} },
   );
   assert.equal(removedApiResponse.status, 404);
+
 });

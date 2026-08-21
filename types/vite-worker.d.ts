@@ -4,8 +4,3 @@ declare module "*?worker&inline" {
   };
   export default WorkerConstructor;
 }
-
-declare module "*?url" {
-  const assetUrl: string;
-  export default assetUrl;
-}
