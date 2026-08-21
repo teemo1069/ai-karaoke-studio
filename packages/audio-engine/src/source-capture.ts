@@ -1,4 +1,4 @@
-export type CapturedSources = { music: MediaStream; microphone: MediaStream };
+export type CapturedSources = { music: MediaStream; microphone: MediaStream | null };
 
 export function displayAudioOptions(): DisplayMediaStreamOptions {
   return {
@@ -12,8 +12,27 @@ export function displayAudioOptions(): DisplayMediaStreamOptions {
   };
 }
 
-export async function captureKaraokeSources(): Promise<CapturedSources> {
-  if (!navigator.mediaDevices?.getDisplayMedia || !navigator.mediaDevices?.getUserMedia) {
+export function microphoneAudioOptions(): MediaStreamConstraints {
+  return {
+    audio: {
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+      channelCount: 1,
+      sampleRate: { ideal: 44_100 },
+    },
+  };
+}
+
+export async function captureMicrophone(): Promise<MediaStream> {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    throw new Error("這個瀏覽器無法使用麥克風。");
+  }
+  return navigator.mediaDevices.getUserMedia(microphoneAudioOptions());
+}
+
+export async function captureKaraokeSources(includeMicrophone = false): Promise<CapturedSources> {
+  if (!navigator.mediaDevices?.getDisplayMedia) {
     throw new Error("請使用電腦版 Chrome 或 Edge。");
   }
   const music = await navigator.mediaDevices.getDisplayMedia(displayAudioOptions());
@@ -21,15 +40,7 @@ export async function captureKaraokeSources(): Promise<CapturedSources> {
     const audioTrack = music.getAudioTracks()[0];
     if (!audioTrack) throw new Error("請勾選「分享分頁音訊」。");
     music.getVideoTracks().forEach((track) => track.stop());
-    const microphone = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: false,
-        noiseSuppression: false,
-        autoGainControl: false,
-        channelCount: 1,
-        sampleRate: { ideal: 44_100 },
-      },
-    });
+    const microphone = includeMicrophone ? await captureMicrophone() : null;
     return { music: new MediaStream([audioTrack]), microphone };
   } catch (error) {
     music.getTracks().forEach((track) => track.stop());

@@ -423,6 +423,43 @@ legend { margin-bottom: 9px; color: #695541; font-size: 11px; font-weight: 800; 
 .source-check small { overflow: hidden; color: #725d48; text-overflow: ellipsis; white-space: nowrap; }
 .source-dot { width: 11px; height: 11px; flex: none; border-radius: 50%; background: #7f725e; box-shadow: 0 0 0 5px rgb(65 53 43 / .1); }
 .source-dot.ready { background: var(--wine); box-shadow: 0 0 0 5px rgb(111 36 40 / .13); }
+.microphone-control {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 14px;
+  border-bottom: 1px solid var(--line-paper);
+  padding: 15px 0;
+  cursor: pointer;
+}
+.microphone-control input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.microphone-copy { display: grid; gap: 4px; min-width: 0; }
+.microphone-copy strong { font-family: var(--display); font-size: 15px; }
+.microphone-copy small { overflow: hidden; color: #725d48; text-overflow: ellipsis; white-space: nowrap; }
+.microphone-switch {
+  position: relative;
+  width: 45px;
+  height: 24px;
+  border: 1px solid #806b52;
+  border-radius: 99px;
+  background: rgb(65 53 43 / .14);
+  transition: border-color .18s, background .18s;
+}
+.microphone-switch i {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #756755;
+  transition: transform .18s, background .18s;
+}
+.microphone-control input:checked ~ .microphone-switch { border-color: var(--wine); background: rgb(111 36 40 / .16); }
+.microphone-control input:checked ~ .microphone-switch i { background: var(--wine); transform: translateX(21px); }
+.microphone-control input:focus-visible ~ .microphone-switch { outline: 3px solid rgb(184 135 63 / .45); outline-offset: 3px; }
+.microphone-control > b { width: 1.6em; color: #725d48; font: 900 12px/1 var(--display); text-align: center; }
+.microphone-control:has(input:disabled) { cursor: not-allowed; opacity: .58; }
 .headphone-warning { margin: 18px 0 0; border-left: 4px solid var(--gold); padding: 11px 13px; color: #594431; background: rgb(184 135 63 / .13); font-size: 12px; font-weight: 700; }
 
 .engine-state {

@@ -11,6 +11,7 @@ import {
 const scope = globalThis as unknown as {
   crossOriginIsolated?: boolean;
   origin?: string;
+  location?: WorkerLocation;
   navigator: Navigator;
   caches?: CacheStorage;
   onmessage: ((event: MessageEvent<LocalSeparatorRequest>) => void) | null;
@@ -29,6 +30,7 @@ scope.onmessage = (event) => {
   }
   void separate(request).catch((error) => postError(error, request.requestId));
 };
+scope.postMessage({ type: "booted" });
 
 async function initialize(): Promise<void> {
   if (processor) return;
@@ -37,8 +39,10 @@ async function initialize(): Promise<void> {
     const hardwareConcurrency = scope.navigator.hardwareConcurrency || 2;
     ort.env.wasm.numThreads = scope.crossOriginIsolated ? Math.min(4, hardwareConcurrency) : 1;
     ort.env.wasm.proxy = false;
+    const runtimeOrigin = scope.location?.origin || scope.origin;
+    if (!runtimeOrigin || runtimeOrigin === "null") throw new Error("無法確認 AI 執行來源，請重新整理後再試。");
     ort.env.wasm.wasmPaths = {
-      wasm: new URL("/wasm/ort-wasm-simd-threaded.asyncify.wasm", scope.origin || LOCAL_MODEL_URL).href,
+      wasm: new URL("/wasm/ort-wasm-simd-threaded.asyncify.wasm", runtimeOrigin).href,
     };
 
     const supportsWebGpu = "gpu" in scope.navigator;

@@ -14,6 +14,7 @@ export type LocalSeparatorRequest =
     };
 
 export type LocalSeparatorResponse =
+  | { type: "booted" }
   | { type: "model-progress"; loaded: number; total: number; cached: boolean }
   | { type: "ready"; backend: "WebGPU" | "WASM" }
   | { type: "separation-progress"; requestId: string; progress: number; currentSegment: number; totalSegments: number }

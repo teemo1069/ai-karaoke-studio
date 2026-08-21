@@ -2,7 +2,12 @@
 
 import { useEffect, useRef, useState } from "react";
 import { LocalRealtimeAiClient } from "@/packages/audio-engine/src/local-realtime-client";
-import { CapturedTabMonitor, captureKaraokeSources, type CapturedSources } from "@/packages/audio-engine/src/source-capture";
+import {
+  CapturedTabMonitor,
+  captureKaraokeSources,
+  captureMicrophone,
+  type CapturedSources,
+} from "@/packages/audio-engine/src/source-capture";
 import type { RealtimeClientStatus } from "@/packages/audio-engine/src/realtime-client";
 
 const statusText: Record<RealtimeClientStatus, string> = {
@@ -16,7 +21,10 @@ const statusText: Record<RealtimeClientStatus, string> = {
 export function RealtimeKaraokePanel() {
   const [sourcesReady, setSourcesReady] = useState(false);
   const [musicLabel, setMusicLabel] = useState("尚未選擇分頁");
-  const [microphoneLabel, setMicrophoneLabel] = useState("尚未允許麥克風");
+  const [microphoneEnabled, setMicrophoneEnabled] = useState(false);
+  const [microphoneReady, setMicrophoneReady] = useState(false);
+  const [microphoneChanging, setMicrophoneChanging] = useState(false);
+  const [microphoneLabel, setMicrophoneLabel] = useState("未開啟");
   const [status, setStatus] = useState<RealtimeClientStatus>("stopped");
   const [detail, setDetail] = useState("選擇來源後會直接播放聲音");
   const [error, setError] = useState("");
@@ -42,7 +50,7 @@ export function RealtimeKaraokePanel() {
       stopTracks(sourcesRef.current);
       sourcesRef.current = null;
 
-      const sources = await captureKaraokeSources();
+      const sources = await captureKaraokeSources(microphoneEnabled);
       sourcesRef.current = sources;
       const monitor = await CapturedTabMonitor.create(sources.music);
       monitorRef.current = monitor;
@@ -56,11 +64,13 @@ export function RealtimeKaraokePanel() {
         stopTracks(sources);
         setSourcesReady(false);
         setMusicLabel("分頁音訊已停止");
-        setMicrophoneLabel("尚未允許麥克風");
+        setMicrophoneReady(false);
+        setMicrophoneLabel(sources.microphone ? "來源已停止" : "未開啟");
         setDetail("選擇來源後會直接播放聲音");
       }, { once: true });
       setMusicLabel(audioTrack.label || "已取得分頁音訊");
-      setMicrophoneLabel(sources.microphone.getAudioTracks()[0]?.label || "已取得麥克風");
+      setMicrophoneReady(Boolean(sources.microphone?.getAudioTracks().length));
+      setMicrophoneLabel(sources.microphone?.getAudioTracks()[0]?.label || "未開啟");
       setSourcesReady(true);
       setStatus("stopped");
       setDetail("來源聲音正在播放");
@@ -70,9 +80,52 @@ export function RealtimeKaraokePanel() {
       stopTracks(sourcesRef.current);
       sourcesRef.current = null;
       setSourcesReady(false);
+      setMicrophoneReady(false);
       setError(caught instanceof Error ? caught.message : "無法取得音訊來源。");
     } finally {
       setPreparing(false);
+    }
+  }
+
+  async function changeMicrophone(enabled: boolean): Promise<void> {
+    if (active || preparing || microphoneChanging) return;
+    setMicrophoneEnabled(enabled);
+    setError("");
+
+    const sources = sourcesRef.current;
+    if (!sources) {
+      setMicrophoneReady(false);
+      setMicrophoneLabel(enabled ? "選擇來源後開啟" : "未開啟");
+      return;
+    }
+
+    if (!enabled) {
+      sources.microphone?.getTracks().forEach((track) => track.stop());
+      sources.microphone = null;
+      setMicrophoneReady(false);
+      setMicrophoneLabel("未開啟");
+      return;
+    }
+
+    setMicrophoneChanging(true);
+    setMicrophoneLabel("正在取得權限…");
+    try {
+      const microphone = await captureMicrophone();
+      if (sourcesRef.current !== sources) {
+        microphone.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      sources.microphone?.getTracks().forEach((track) => track.stop());
+      sources.microphone = microphone;
+      setMicrophoneReady(true);
+      setMicrophoneLabel(microphone.getAudioTracks()[0]?.label || "已開啟麥克風");
+    } catch (caught) {
+      setMicrophoneEnabled(false);
+      setMicrophoneReady(false);
+      setMicrophoneLabel("未開啟");
+      setError(caught instanceof Error ? caught.message : "無法開啟麥克風。");
+    } finally {
+      setMicrophoneChanging(false);
     }
   }
 
@@ -123,10 +176,21 @@ export function RealtimeKaraokePanel() {
     </article>
 
     <article className="panel source-panel">
-      <div className="panel-heading"><span className="step-number">02</span><div><h2>音訊來源</h2><p>分頁＋麥克風</p></div></div>
+      <div className="panel-heading"><span className="step-number">02</span><div><h2>音訊來源</h2><p>麥克風自由開關</p></div></div>
       <div className="source-check"><span className={sourcesReady ? "source-dot ready" : "source-dot"} /><div><strong>歌曲</strong><small>{musicLabel}</small></div></div>
-      <div className="source-check"><span className={sourcesReady ? "source-dot ready" : "source-dot"} /><div><strong>麥克風</strong><small>{microphoneLabel}</small></div></div>
-      <p className="headphone-warning">請戴耳機，避免回授。</p>
+      <label className="microphone-control">
+        <input
+          type="checkbox"
+          checked={microphoneEnabled}
+          disabled={active || preparing || microphoneChanging}
+          onChange={(event) => void changeMicrophone(event.target.checked)}
+        />
+        <span className={`source-dot ${microphoneReady ? "ready" : ""}`} aria-hidden="true" />
+        <span className="microphone-copy"><strong>麥克風</strong><small>{microphoneLabel}</small></span>
+        <span className="microphone-switch" aria-hidden="true"><i /></span>
+        <b>{microphoneEnabled ? "開" : "關"}</b>
+      </label>
+      {microphoneEnabled && <p className="headphone-warning">請戴耳機，避免回授。</p>}
     </article>
 
     <article className="panel realtime-control">
@@ -141,5 +205,5 @@ export function RealtimeKaraokePanel() {
 
 function stopTracks(sources: CapturedSources | null): void {
   sources?.music.getTracks().forEach((track) => track.stop());
-  sources?.microphone.getTracks().forEach((track) => track.stop());
+  sources?.microphone?.getTracks().forEach((track) => track.stop());
 }

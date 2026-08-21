@@ -1,5 +1,6 @@
 import { LOCAL_AI_SEGMENT_SAMPLES } from "./local-audio";
 import type { LocalSeparatorRequest, LocalSeparatorResponse } from "./local-separator-protocol";
+import { createLocalSeparatorWorker, terminateLocalSeparatorWorker } from "./local-separator-worker-loader";
 import type { RealtimeClientStatus } from "./realtime-client";
 
 export type LocalRealtimeClientOptions = {
@@ -34,7 +35,7 @@ export class LocalRealtimeAiClient {
     this.options = options;
   }
 
-  async start(musicStream: MediaStream, microphoneStream: MediaStream): Promise<void> {
+  async start(musicStream: MediaStream, microphoneStream: MediaStream | null): Promise<void> {
     if (this.context || this.worker) throw new Error("本機 AI 已經啟動。");
     this.stopped = false;
     this.options.onStatus?.("connecting", "載入本機 AI 模型");
@@ -46,10 +47,12 @@ export class LocalRealtimeAiClient {
     this.outputGain = context.createGain();
     this.outputGain.gain.value = 0.92;
     this.outputGain.connect(context.destination);
-    this.micGain = context.createGain();
-    this.micGain.gain.value = this.options.microphoneGain ?? 0.85;
-    this.micSource = context.createMediaStreamSource(microphoneStream);
-    this.micSource.connect(this.micGain).connect(this.outputGain);
+    if (microphoneStream?.getAudioTracks().length) {
+      this.micGain = context.createGain();
+      this.micGain.gain.value = this.options.microphoneGain ?? 0.85;
+      this.micSource = context.createMediaStreamSource(microphoneStream);
+      this.micSource.connect(this.micGain).connect(this.outputGain);
+    }
 
     this.musicSource = context.createMediaStreamSource(musicStream);
     this.captureNode = new AudioWorkletNode(context, "pcm-capture-processor", {
@@ -62,10 +65,13 @@ export class LocalRealtimeAiClient {
     this.musicSource.connect(this.captureNode).connect(this.silent).connect(context.destination);
     this.captureNode.port.onmessage = (event: MessageEvent<ArrayBuffer>) => this.capture(event.data);
 
-    const worker = new Worker("/workers/local-separator.js", { type: "module", name: "local-ai-realtime" });
+    // Load the same-origin source as a Blob Worker so deployment CDNs cannot
+    // break Worker isolation by dropping response-only headers.
+    const worker = await createLocalSeparatorWorker("local-ai-realtime");
     this.worker = worker;
     worker.onmessage = (event: MessageEvent<LocalSeparatorResponse>) => this.handleWorkerMessage(event.data);
     worker.onerror = (event) => this.fail(event.message?.trim() ? `本機 AI 啟動失敗：${event.message}` : "本機 AI Worker 啟動失敗。");
+    worker.onmessageerror = () => this.fail("本機 AI 通訊失敗，請重新整理後再試。");
     const request: LocalSeparatorRequest = { type: "initialize" };
     worker.postMessage(request);
   }
@@ -114,6 +120,10 @@ export class LocalRealtimeAiClient {
   }
 
   private handleWorkerMessage(message: LocalSeparatorResponse): void {
+    if (message.type === "booted") {
+      this.options.onStatus?.("connecting", "AI Worker 已啟動・準備模型");
+      return;
+    }
     if (message.type === "model-progress") {
       const progress = message.total > 0 ? message.loaded / message.total : 0;
       this.options.onModelProgress?.(progress);
@@ -140,7 +150,7 @@ export class LocalRealtimeAiClient {
       this.processNext();
       return;
     }
-    if (message.type === "error") this.fail(message.message);
+    if (message.type === "error") this.fail(message.message || "本機 AI 執行失敗。");
   }
 
   private play(left: Float32Array, right: Float32Array): void {
@@ -186,7 +196,7 @@ export class LocalRealtimeAiClient {
     this.micGain?.disconnect();
     this.outputGain?.disconnect();
     this.silent?.disconnect();
-    this.worker?.terminate();
+    terminateLocalSeparatorWorker(this.worker);
     this.worker = null;
     if (this.context && this.context.state !== "closed") await this.context.close();
     this.context = null;

@@ -3,6 +3,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { LOCAL_AI_SAMPLE_RATE, safeDownloadName } from "@/packages/audio-engine/src/local-audio";
 import type { LocalSeparationMode, LocalSeparatorRequest, LocalSeparatorResponse } from "@/packages/audio-engine/src/local-separator-protocol";
+import {
+  createLocalSeparatorWorker,
+  terminateLocalSeparatorWorker,
+} from "@/packages/audio-engine/src/local-separator-worker-loader";
 
 type Phase = "idle" | "decoding" | "model" | "separating" | "encoding" | "ready";
 type OutputStem = "vocals" | "instrumental" | "drums" | "bass" | "other";
@@ -43,7 +47,7 @@ export function FileSeparationPanel() {
 
   useEffect(() => () => { if (localUrl) URL.revokeObjectURL(localUrl); }, [localUrl]);
   useEffect(() => () => {
-    workerRef.current?.terminate();
+    terminateLocalSeparatorWorker(workerRef.current);
     resultUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
   }, []);
 
@@ -89,13 +93,14 @@ export function FileSeparationPanel() {
       const left = new Float32Array(audio.getChannelData(0));
       const right = new Float32Array(audio.numberOfChannels > 1 ? audio.getChannelData(1) : audio.getChannelData(0));
       const requestId = createRequestId();
-      const worker = new Worker("/workers/local-separator.js", { type: "module", name: "local-ai-separator" });
+      const worker = await createLocalSeparatorWorker("local-ai-separator");
       workerRef.current = worker;
       worker.onmessage = (event: MessageEvent<LocalSeparatorResponse>) => handleWorkerMessage(event.data, requestId, file.name);
       worker.onerror = (event) => {
         const reason = event.message?.trim();
         finishWithError(reason ? `本機 AI 啟動失敗：${reason}` : "本機 AI Worker 啟動失敗。");
       };
+      worker.onmessageerror = () => finishWithError("本機 AI 通訊失敗，請重新整理後再試。");
       const request: LocalSeparatorRequest = { type: "separate", requestId, mode, left: left.buffer, right: right.buffer };
       worker.postMessage(request, [left.buffer, right.buffer]);
     } catch (caught) {
@@ -104,6 +109,11 @@ export function FileSeparationPanel() {
   }
 
   function handleWorkerMessage(message: LocalSeparatorResponse, requestId: string, sourceName: string): void {
+    if (message.type === "booted") {
+      setPhase("model");
+      setProgress(5);
+      return;
+    }
     if (message.type === "model-progress") {
       const ratio = message.total > 0 ? message.loaded / message.total : 0;
       setPhase("model");
@@ -137,7 +147,7 @@ export function FileSeparationPanel() {
       setPhase("ready");
       setProgress(100);
       setBusy(false);
-      workerRef.current?.terminate();
+      terminateLocalSeparatorWorker(workerRef.current);
       workerRef.current = null;
       return;
     }
@@ -145,7 +155,7 @@ export function FileSeparationPanel() {
   }
 
   function cancel(): void {
-    workerRef.current?.terminate();
+    terminateLocalSeparatorWorker(workerRef.current);
     workerRef.current = null;
     setBusy(false);
     setPhase("idle");
@@ -153,7 +163,7 @@ export function FileSeparationPanel() {
   }
 
   function finishWithError(message: string): void {
-    workerRef.current?.terminate();
+    terminateLocalSeparatorWorker(workerRef.current);
     workerRef.current = null;
     setBusy(false);
     setPhase("idle");
