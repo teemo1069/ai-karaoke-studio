@@ -24,6 +24,8 @@ test("renders the AI Karaoke Studio product shell", async () => {
   assert.match(browserBundle, /\/workers\/local-separator\.js/);
   assert.match(browserBundle, /createObjectURL/);
   assert.match(browserBundle, /麥克風自由開關/);
+  assert.match(browserBundle, /即時去人聲中/);
+  assert.match(browserBundle, /HYBRID/);
   const serverFiles = await readdir(new URL("../dist/server", import.meta.url), { recursive: true });
   assert.equal(serverFiles.some((path) => path.endsWith(".wasm")), false);
 

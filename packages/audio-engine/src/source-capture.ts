@@ -1,5 +1,17 @@
 export type CapturedSources = { music: MediaStream; microphone: MediaStream | null };
 
+// Keep only a trace of the centre channel while the AI engine is starting.
+// Lead vocals are normally mixed in the centre, so this provides an audible
+// result immediately instead of replaying the untouched tab audio.
+export const CENTER_REDUCTION_MID_GAIN = 0.03;
+export const CENTER_REDUCTION_SIDE_GAIN = 1.25;
+
+export function reduceCenteredFrame(left: number, right: number): { left: number; right: number } {
+  const mid = (left + right) * 0.5 * CENTER_REDUCTION_MID_GAIN;
+  const side = (left - right) * 0.5 * CENTER_REDUCTION_SIDE_GAIN;
+  return { left: mid + side, right: mid - side };
+}
+
 export function displayAudioOptions(): DisplayMediaStreamOptions {
   return {
     video: true,
@@ -51,33 +63,106 @@ export async function captureKaraokeSources(includeMicrophone = false): Promise<
 export class CapturedTabMonitor {
   private readonly context: AudioContext;
   private readonly source: MediaStreamAudioSourceNode;
-  private readonly gain: GainNode;
+  private readonly originalGain: GainNode;
+  private readonly reducedGain: GainNode;
+  private readonly monitorGain: GainNode;
+  private readonly processingNodes: AudioNode[];
 
-  private constructor(context: AudioContext, source: MediaStreamAudioSourceNode, gain: GainNode) {
+  private constructor(
+    context: AudioContext,
+    source: MediaStreamAudioSourceNode,
+    originalGain: GainNode,
+    reducedGain: GainNode,
+    monitorGain: GainNode,
+    processingNodes: AudioNode[],
+  ) {
     this.context = context;
     this.source = source;
-    this.gain = gain;
+    this.originalGain = originalGain;
+    this.reducedGain = reducedGain;
+    this.monitorGain = monitorGain;
+    this.processingNodes = processingNodes;
   }
 
   static async create(stream: MediaStream): Promise<CapturedTabMonitor> {
     const context = new AudioContext({ latencyHint: "interactive", sampleRate: 44_100 });
     const source = context.createMediaStreamSource(stream);
-    const gain = context.createGain();
-    gain.gain.value = 1;
-    source.connect(gain).connect(context.destination);
+    const originalGain = context.createGain();
+    const reducedGain = context.createGain();
+    const monitorGain = context.createGain();
+    const splitter = context.createChannelSplitter(2);
+    const merger = context.createChannelMerger(2);
+    const midFromLeft = context.createGain();
+    const midFromRight = context.createGain();
+    const sideFromLeft = context.createGain();
+    const sideFromRight = context.createGain();
+    const midSum = context.createGain();
+    const sideSum = context.createGain();
+    const midResidual = context.createGain();
+    const midToLeft = context.createGain();
+    const midToRight = context.createGain();
+    const sideToLeft = context.createGain();
+    const sideToRight = context.createGain();
+
+    originalGain.gain.value = 1;
+    reducedGain.gain.value = 0;
+    monitorGain.gain.value = 1;
+    midFromLeft.gain.value = 0.5;
+    midFromRight.gain.value = 0.5;
+    sideFromLeft.gain.value = 0.5;
+    sideFromRight.gain.value = -0.5;
+    midResidual.gain.value = CENTER_REDUCTION_MID_GAIN;
+    sideToLeft.gain.value = CENTER_REDUCTION_SIDE_GAIN;
+    sideToRight.gain.value = -CENTER_REDUCTION_SIDE_GAIN;
+
+    source.connect(originalGain).connect(monitorGain);
+    source.connect(splitter);
+    splitter.connect(midFromLeft, 0);
+    splitter.connect(midFromRight, 1);
+    splitter.connect(sideFromLeft, 0);
+    splitter.connect(sideFromRight, 1);
+    midFromLeft.connect(midSum);
+    midFromRight.connect(midSum);
+    sideFromLeft.connect(sideSum);
+    sideFromRight.connect(sideSum);
+    midSum.connect(midResidual);
+    midResidual.connect(midToLeft).connect(merger, 0, 0);
+    midResidual.connect(midToRight).connect(merger, 0, 1);
+    sideSum.connect(sideToLeft).connect(merger, 0, 0);
+    sideSum.connect(sideToRight).connect(merger, 0, 1);
+    merger.connect(reducedGain).connect(monitorGain);
+    monitorGain.connect(context.destination);
     await context.resume();
-    return new CapturedTabMonitor(context, source, gain);
+    return new CapturedTabMonitor(
+      context,
+      source,
+      originalGain,
+      reducedGain,
+      monitorGain,
+      [splitter, merger, midFromLeft, midFromRight, sideFromLeft, sideFromRight, midSum, sideSum, midResidual, midToLeft, midToRight, sideToLeft, sideToRight],
+    );
+  }
+
+  setVocalReduction(enabled: boolean): void {
+    const now = this.context.currentTime;
+    this.originalGain.gain.cancelScheduledValues(now);
+    this.reducedGain.gain.cancelScheduledValues(now);
+    this.originalGain.gain.setTargetAtTime(enabled ? 0 : 1, now, 0.025);
+    this.reducedGain.gain.setTargetAtTime(enabled ? 1 : 0, now, 0.025);
   }
 
   setOriginalVolume(volume: number): void {
     const now = this.context.currentTime;
-    this.gain.gain.cancelScheduledValues(now);
-    this.gain.gain.setTargetAtTime(Math.max(0, Math.min(1, volume)), now, 0.04);
+    this.monitorGain.gain.cancelScheduledValues(now);
+    this.monitorGain.gain.setTargetAtTime(Math.max(0, Math.min(1, volume)), now, 0.04);
   }
 
   async close(): Promise<void> {
     this.source.disconnect();
-    this.gain.disconnect();
+    this.originalGain.disconnect();
+    this.reducedGain.disconnect();
+    this.monitorGain.disconnect();
+    this.processingNodes.forEach((node) => node.disconnect());
     if (this.context.state !== "closed") await this.context.close();
   }
 }

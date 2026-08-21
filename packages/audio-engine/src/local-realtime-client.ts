@@ -30,6 +30,8 @@ export class LocalRealtimeAiClient {
   private nextPlaybackTime = 0;
   private firstPlayback = true;
   private stopped = false;
+  private engineFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  private engineBackend: "WebGPU" | "WASM" | null = null;
 
   constructor(options: LocalRealtimeClientOptions = {}) {
     this.options = options;
@@ -65,15 +67,45 @@ export class LocalRealtimeAiClient {
     this.musicSource.connect(this.captureNode).connect(this.silent).connect(context.destination);
     this.captureNode.port.onmessage = (event: MessageEvent<ArrayBuffer>) => this.capture(event.data);
 
+    await this.launchWorker("auto");
+  }
+
+  private async launchWorker(backendPreference: "auto" | "wasm"): Promise<void> {
+    terminateLocalSeparatorWorker(this.worker);
+    this.worker = null;
+    this.engineBackend = null;
     // Load the same-origin source as a Blob Worker so deployment CDNs cannot
     // break Worker isolation by dropping response-only headers.
     const worker = await createLocalSeparatorWorker("local-ai-realtime");
+    if (this.stopped) {
+      terminateLocalSeparatorWorker(worker);
+      return;
+    }
     this.worker = worker;
-    worker.onmessage = (event: MessageEvent<LocalSeparatorResponse>) => this.handleWorkerMessage(event.data);
-    worker.onerror = (event) => this.fail(event.message?.trim() ? `本機 AI 啟動失敗：${event.message}` : "本機 AI Worker 啟動失敗。");
-    worker.onmessageerror = () => this.fail("本機 AI 通訊失敗，請重新整理後再試。");
-    const request: LocalSeparatorRequest = { type: "initialize" };
+    worker.onmessage = (event: MessageEvent<LocalSeparatorResponse>) => {
+      if (this.worker === worker) this.handleWorkerMessage(event.data);
+    };
+    worker.onerror = (event) => {
+      if (this.worker === worker) {
+        this.handleWorkerFailure(event.message?.trim() ? `本機 AI 啟動失敗：${event.message}` : "本機 AI Worker 啟動失敗。");
+      }
+    };
+    worker.onmessageerror = () => {
+      if (this.worker === worker) this.fail("本機 AI 通訊失敗，請重新整理後再試。");
+    };
+    const request: LocalSeparatorRequest = { type: "initialize", backendPreference };
     worker.postMessage(request);
+  }
+
+  private async restartWithWasm(): Promise<void> {
+    if (this.stopped || this.modelReady) return;
+    this.clearEngineFallbackTimer();
+    this.options.onStatus?.("connecting", "WebGPU 建立過久・切換相容引擎");
+    try {
+      await this.launchWorker("wasm");
+    } catch (error) {
+      this.fail(error instanceof Error ? error.message : "相容 AI 引擎啟動失敗。");
+    }
   }
 
   private capture(buffer: ArrayBuffer): void {
@@ -130,13 +162,19 @@ export class LocalRealtimeAiClient {
       this.options.onStatus?.("connecting", `${message.cached ? "讀取" : "下載"} AI 模型 ${Math.round(progress * 100)}%`);
       return;
     }
-    if (message.type === "ready") {
-      if (message.backend !== "WebGPU") {
-        this.fail("此裝置不支援 WebGPU，已維持原音播放。音軌分離仍可使用。");
-        return;
+    if (message.type === "engine-progress") {
+      this.engineBackend = message.backend;
+      this.options.onStatus?.("connecting", `建立 ${message.backend} AI 引擎`);
+      if (message.backend === "WebGPU") {
+        this.clearEngineFallbackTimer();
+        this.engineFallbackTimer = setTimeout(() => void this.restartWithWasm(), 35_000);
       }
+      return;
+    }
+    if (message.type === "ready") {
+      this.clearEngineFallbackTimer();
       this.modelReady = true;
-      this.options.onStatus?.("buffering", `${message.backend}・累積約 6 秒音訊`);
+      this.options.onStatus?.("buffering", `${message.backend}${message.backend === "WASM" ? " 相容模式" : ""}・累積約 6 秒音訊`);
       this.processNext();
       return;
     }
@@ -150,7 +188,17 @@ export class LocalRealtimeAiClient {
       this.processNext();
       return;
     }
-    if (message.type === "error") this.fail(message.message || "本機 AI 執行失敗。");
+    if (message.type === "error") {
+      this.handleWorkerFailure(message.message || "本機 AI 執行失敗。");
+    }
+  }
+
+  private handleWorkerFailure(message: string): void {
+    if (!this.modelReady && this.engineBackend === "WebGPU") {
+      void this.restartWithWasm();
+      return;
+    }
+    this.fail(message);
   }
 
   private play(left: Float32Array, right: Float32Array): void {
@@ -189,6 +237,7 @@ export class LocalRealtimeAiClient {
   }
 
   private async cleanup(): Promise<void> {
+    this.clearEngineFallbackTimer();
     this.captureNode?.port.close();
     this.captureNode?.disconnect();
     this.musicSource?.disconnect();
@@ -198,9 +247,16 @@ export class LocalRealtimeAiClient {
     this.silent?.disconnect();
     terminateLocalSeparatorWorker(this.worker);
     this.worker = null;
+    this.engineBackend = null;
     if (this.context && this.context.state !== "closed") await this.context.close();
     this.context = null;
     this.pending = [];
+  }
+
+  private clearEngineFallbackTimer(): void {
+    if (this.engineFallbackTimer === null) return;
+    clearTimeout(this.engineFallbackTimer);
+    this.engineFallbackTimer = null;
   }
 }
 

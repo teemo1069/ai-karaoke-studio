@@ -11,11 +11,11 @@ import {
 import type { RealtimeClientStatus } from "@/packages/audio-engine/src/realtime-client";
 
 const statusText: Record<RealtimeClientStatus, string> = {
-  connecting: "載入本機 AI",
-  buffering: "AI 緩衝處理",
+  connecting: "即時去人聲中",
+  buffering: "即時去人聲中",
   running: "AI 伴奏播放中",
   stopped: "原音播放",
-  error: "已切回原音",
+  error: "即時去人聲中",
 };
 
 export function RealtimeKaraokePanel() {
@@ -132,17 +132,20 @@ export function RealtimeKaraokePanel() {
   async function startAi(): Promise<void> {
     if (!sourcesRef.current || active) return;
     setError("");
+    monitorRef.current?.setOriginalVolume(1);
+    monitorRef.current?.setVocalReduction(true);
+    setStatus("connecting");
+    setDetail("已啟動即時人聲抑制・準備 AI 精修");
     const client = new LocalRealtimeAiClient({
       onStatus: (next, message) => {
         setStatus(next);
-        if (message) setDetail(message);
+        if (message) setDetail(next === "running" ? message : `即時抑制中・${message}`);
         if (next === "error") {
-          setError(message || "本機 AI 執行失敗。");
-          setActive(false);
+          setError(`AI 精修未啟動，已維持即時人聲抑制。${message ? ` ${message}` : ""}`);
           clientRef.current = null;
         }
       },
-      onPlaybackStart: () => monitorRef.current?.setOriginalVolume(0.04),
+      onPlaybackStart: () => monitorRef.current?.setOriginalVolume(0.1),
       onFallback: () => monitorRef.current?.setOriginalVolume(1),
     });
     clientRef.current = client;
@@ -150,11 +153,12 @@ export function RealtimeKaraokePanel() {
     try {
       await client.start(sourcesRef.current.music, sourcesRef.current.microphone);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "本機 AI 啟動失敗。");
-      setStatus("error");
       await client.stop();
       clientRef.current = null;
-      setActive(false);
+      setStatus("error");
+      const message = caught instanceof Error ? caught.message : "本機 AI 啟動失敗。";
+      setDetail(`即時抑制中・${message}`);
+      setError(`AI 精修未啟動，已維持即時人聲抑制。 ${message}`);
     }
   }
 
@@ -163,6 +167,7 @@ export function RealtimeKaraokePanel() {
     clientRef.current = null;
     if (client) await client.stop();
     monitorRef.current?.setOriginalVolume(1);
+    monitorRef.current?.setVocalReduction(false);
     setActive(false);
     setStatus("stopped");
     setDetail(sourcesRef.current ? "來源聲音正在播放" : "選擇來源後會直接播放聲音");
@@ -195,7 +200,7 @@ export function RealtimeKaraokePanel() {
 
     <article className="panel realtime-control">
       <div className="panel-heading"><span className="step-number">03</span><div><h2>本機 AI</h2><p>約 6 秒緩衝</p></div></div>
-      <div className="engine-state"><div><span className={`engine-light ${status}`} /><strong>{statusText[status]}</strong><small>{detail}</small></div><b>{status === "running" ? "HTDemucs" : "LOCAL"}</b></div>
+      <div className="engine-state"><div><span className={`engine-light ${status}`} /><strong>{statusText[status]}</strong><small>{detail}</small></div><b>{status === "running" ? "HTDemucs" : active ? "HYBRID" : "LOCAL"}</b></div>
       <p className="privacy-note">聲音只在此裝置處理，不會上傳。</p>
       <div className="action-row"><button type="button" className="primary-action" disabled={!sourcesReady || active} onClick={startAi}>開始即時 AI</button><button type="button" className="stop-action" disabled={!active} onClick={stopAi}>停止 AI</button></div>
       {error && <p className="error-message">{error}</p>}

@@ -1,10 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  CENTER_REDUCTION_MID_GAIN,
+  CENTER_REDUCTION_SIDE_GAIN,
   captureKaraokeSources,
   displayAudioOptions,
   microphoneAudioOptions,
+  reduceCenteredFrame,
 } from "../packages/audio-engine/src/source-capture.ts";
+
+test("immediate karaoke path strongly removes centred vocals and keeps stereo ambience", () => {
+  const centred = reduceCenteredFrame(1, 1);
+  assert.equal(centred.left, CENTER_REDUCTION_MID_GAIN);
+  assert.equal(centred.right, CENTER_REDUCTION_MID_GAIN);
+  assert.ok(Math.abs(centred.left) <= 0.03, "centred material must be reduced by at least 97%");
+
+  const side = reduceCenteredFrame(1, -1);
+  assert.equal(side.left, CENTER_REDUCTION_SIDE_GAIN);
+  assert.equal(side.right, -CENTER_REDUCTION_SIDE_GAIN);
+});
 
 test("tab capture requests audio and suppresses only the browser's duplicate playback", () => {
   const options = displayAudioOptions();

@@ -25,14 +25,14 @@ let activeRequestId = "";
 scope.onmessage = (event) => {
   const request = event.data;
   if (request.type === "initialize") {
-    void initialize().catch((error) => postError(error));
+    void initialize(request.backendPreference).catch((error) => postError(error));
     return;
   }
   void separate(request).catch((error) => postError(error, request.requestId));
 };
 scope.postMessage({ type: "booted" });
 
-async function initialize(): Promise<void> {
+async function initialize(backendPreference: "auto" | "wasm" = "auto"): Promise<void> {
   if (processor) return;
   if (initializing) return initializing;
   initializing = (async () => {
@@ -45,7 +45,8 @@ async function initialize(): Promise<void> {
       wasm: new URL("/wasm/ort-wasm-simd-threaded.asyncify.wasm", runtimeOrigin).href,
     };
 
-    const supportsWebGpu = "gpu" in scope.navigator;
+    const supportsWebGpu = backendPreference !== "wasm" && Boolean((scope.navigator as Navigator & { gpu?: unknown }).gpu);
+    const backend = supportsWebGpu ? "WebGPU" : "WASM";
     const nextProcessor = new DemucsProcessor({
       ort,
       sessionOptions: {
@@ -59,9 +60,10 @@ async function initialize(): Promise<void> {
       },
     });
     const model = await loadModel();
+    scope.postMessage({ type: "engine-progress", backend });
     await nextProcessor.loadModel(model);
     processor = nextProcessor;
-    scope.postMessage({ type: "ready", backend: supportsWebGpu ? "WebGPU" : "WASM" });
+    scope.postMessage({ type: "ready", backend });
   })();
   try {
     await initializing;
@@ -77,9 +79,10 @@ async function loadModel(): Promise<ArrayBuffer> {
 
   const response = await fetch(LOCAL_MODEL_URL, { mode: "cors", credentials: "omit", referrerPolicy: "no-referrer" });
   if (!response.ok) throw new Error(`AI 模型下載失敗（${response.status}）`);
-  const cacheWrite = cache ? cache.put(LOCAL_MODEL_URL, response.clone()).catch(() => undefined) : Promise.resolve();
+  // Persist the model in the background. Waiting for a 180 MB CacheStorage
+  // write made the UI sit at 100% while no inference session existed yet.
+  if (cache) void cache.put(LOCAL_MODEL_URL, response.clone()).catch(() => undefined);
   const model = await readResponse(response, false);
-  await cacheWrite;
   return model;
 }
 
