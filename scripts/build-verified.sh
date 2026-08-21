@@ -18,6 +18,12 @@ if [[ ! -x "${vinext}" ]]; then
   exit 69
 fi
 
+if [[ -z "${SITES_PROJECT_ROOT}" || "${SITES_PROJECT_ROOT}" == "/" ]]; then
+  echo "Refusing to clean an invalid project root." >&2
+  exit 69
+fi
+rm -rf -- "${SITES_PROJECT_ROOT}/dist" "${SITES_PROJECT_ROOT}/.next"
+
 echo "Running bounded vinext build..."
 timeout \
   --signal=TERM \

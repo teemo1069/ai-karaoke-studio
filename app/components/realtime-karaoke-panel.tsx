@@ -1,140 +1,145 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { RealtimeAiClient, RealtimeClientStatus } from "@/packages/audio-engine/src/realtime-client";
-
-type RealtimeConfig = {
-  enabled: boolean;
-  modelFamily: string;
-  bufferSeconds: number;
-  reason: string | null;
-};
-
-type RealtimeSession = { gatewayUrl: string; sessionId: string; token: string; expiresAt: number };
-
-type CapturedSources = { music: MediaStream; microphone: MediaStream };
+import { LocalRealtimeAiClient } from "@/packages/audio-engine/src/local-realtime-client";
+import { CapturedTabMonitor, captureKaraokeSources, type CapturedSources } from "@/packages/audio-engine/src/source-capture";
+import type { RealtimeClientStatus } from "@/packages/audio-engine/src/realtime-client";
 
 const statusText: Record<RealtimeClientStatus, string> = {
-  connecting: "連接 AI GPU", buffering: "累積 AI 緩衝", running: "AI 伴奏串流中", stopped: "尚未啟動", error: "連線錯誤",
+  connecting: "載入本機 AI",
+  buffering: "AI 緩衝處理",
+  running: "AI 伴奏播放中",
+  stopped: "原音播放",
+  error: "已切回原音",
 };
 
 export function RealtimeKaraokePanel() {
-  const [config, setConfig] = useState<RealtimeConfig | null>(null);
   const [sourcesReady, setSourcesReady] = useState(false);
-  const [musicLabel, setMusicLabel] = useState("尚未選擇播放分頁");
+  const [musicLabel, setMusicLabel] = useState("尚未選擇分頁");
   const [microphoneLabel, setMicrophoneLabel] = useState("尚未允許麥克風");
   const [status, setStatus] = useState<RealtimeClientStatus>("stopped");
-  const [detail, setDetail] = useState("");
-  const [latency, setLatency] = useState<number | null>(null);
+  const [detail, setDetail] = useState("選擇來源後會直接播放聲音");
   const [error, setError] = useState("");
   const [preparing, setPreparing] = useState(false);
+  const [active, setActive] = useState(false);
   const sourcesRef = useRef<CapturedSources | null>(null);
-  const clientRef = useRef<RealtimeAiClient | null>(null);
+  const monitorRef = useRef<CapturedTabMonitor | null>(null);
+  const clientRef = useRef<LocalRealtimeAiClient | null>(null);
 
-  useEffect(() => {
-    let active = true;
-    fetch("/api/realtime/config").then((response) => response.json()).then((value: RealtimeConfig) => { if (active) setConfig(value); }).catch(() => { if (active) setConfig({ enabled: false, modelFamily: "", bufferSeconds: 4, reason: "無法讀取即時服務設定。" }); });
-    return () => {
-      active = false;
-      clientRef.current?.stop();
-      sourcesRef.current?.music.getTracks().forEach((track) => track.stop());
-      sourcesRef.current?.microphone.getTracks().forEach((track) => track.stop());
-    };
+  useEffect(() => () => {
+    void clientRef.current?.stop();
+    void monitorRef.current?.close();
+    stopTracks(sourcesRef.current);
   }, []);
 
-  async function prepareSources() {
-    if (!navigator.mediaDevices?.getDisplayMedia || !navigator.mediaDevices?.getUserMedia) {
-      setError("目前瀏覽器不支援分頁音訊與麥克風擷取，請使用桌機版 Chrome 或 Edge。");
-      return;
-    }
-    setPreparing(true); setError("");
+  async function prepareSources(): Promise<void> {
+    setPreparing(true);
+    setError("");
     try {
-      sourcesRef.current?.music.getTracks().forEach((track) => track.stop());
-      sourcesRef.current?.microphone.getTracks().forEach((track) => track.stop());
-      const music = await navigator.mediaDevices.getDisplayMedia({
-        video: true,
-        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: true } as MediaTrackConstraints,
-      });
-      const audioTrack = music.getAudioTracks()[0];
-      if (!audioTrack) {
-        music.getTracks().forEach((track) => track.stop());
-        throw new Error("沒有收到分頁音訊，分享時請勾選「分享分頁音訊」。");
-      }
-      music.getVideoTracks().forEach((track) => track.stop());
-      const microphone = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1, sampleRate: { ideal: 48_000 } },
-      });
-      audioTrack.addEventListener("ended", () => { setSourcesReady(false); setMusicLabel("分頁音訊已停止"); }, { once: true });
-      sourcesRef.current = { music: new MediaStream([audioTrack]), microphone };
+      await stopAi();
+      await monitorRef.current?.close();
+      monitorRef.current = null;
+      stopTracks(sourcesRef.current);
+      sourcesRef.current = null;
+
+      const sources = await captureKaraokeSources();
+      sourcesRef.current = sources;
+      const monitor = await CapturedTabMonitor.create(sources.music);
+      monitorRef.current = monitor;
+      const audioTrack = sources.music.getAudioTracks()[0];
+      audioTrack.addEventListener("ended", () => {
+        if (sourcesRef.current !== sources) return;
+        sourcesRef.current = null;
+        void stopAi();
+        void monitorRef.current?.close();
+        monitorRef.current = null;
+        stopTracks(sources);
+        setSourcesReady(false);
+        setMusicLabel("分頁音訊已停止");
+        setMicrophoneLabel("尚未允許麥克風");
+        setDetail("選擇來源後會直接播放聲音");
+      }, { once: true });
       setMusicLabel(audioTrack.label || "已取得分頁音訊");
-      setMicrophoneLabel(microphone.getAudioTracks()[0]?.label || "已取得麥克風");
+      setMicrophoneLabel(sources.microphone.getAudioTracks()[0]?.label || "已取得麥克風");
       setSourcesReady(true);
+      setStatus("stopped");
+      setDetail("來源聲音正在播放");
     } catch (caught) {
+      await monitorRef.current?.close();
+      monitorRef.current = null;
+      stopTracks(sourcesRef.current);
+      sourcesRef.current = null;
       setSourcesReady(false);
       setError(caught instanceof Error ? caught.message : "無法取得音訊來源。");
-    } finally { setPreparing(false); }
-  }
-
-  async function startRealtimeAi() {
-    if (!sourcesRef.current || !config?.enabled) return;
-    setError(""); setLatency(null);
-    try {
-      const sessionResponse = await fetch("/api/realtime/session", {
-        method: "POST",
-        headers: { "x-ai-karaoke-session": getRealtimeOwnerId() },
-      });
-      if (!sessionResponse.ok) throw new Error("無法取得即時 AI 安全憑證。");
-      const session = (await sessionResponse.json()) as RealtimeSession;
-      const { RealtimeAiClient: Client } = await import("@/packages/audio-engine/src/realtime-client");
-      const client = new Client({
-        gatewayUrl: session.gatewayUrl,
-        sessionId: session.sessionId,
-        authToken: session.token,
-        onStatus: (next, message) => { setStatus(next); setDetail(message ?? ""); },
-        onLatency: setLatency,
-      });
-      clientRef.current = client;
-      await client.start(sourcesRef.current.music, sourcesRef.current.microphone);
-    } catch (caught) {
-      setStatus("error");
-      setError(caught instanceof Error ? caught.message : "即時 AI 啟動失敗。");
+    } finally {
+      setPreparing(false);
     }
   }
 
-  async function stopRealtimeAi() {
-    await clientRef.current?.stop();
-    clientRef.current = null;
-    setStatus("stopped"); setDetail(""); setLatency(null);
+  async function startAi(): Promise<void> {
+    if (!sourcesRef.current || active) return;
+    setError("");
+    const client = new LocalRealtimeAiClient({
+      onStatus: (next, message) => {
+        setStatus(next);
+        if (message) setDetail(message);
+        if (next === "error") {
+          setError(message || "本機 AI 執行失敗。");
+          setActive(false);
+          clientRef.current = null;
+        }
+      },
+      onPlaybackStart: () => monitorRef.current?.setOriginalVolume(0.04),
+      onFallback: () => monitorRef.current?.setOriginalVolume(1),
+    });
+    clientRef.current = client;
+    setActive(true);
+    try {
+      await client.start(sourcesRef.current.music, sourcesRef.current.microphone);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "本機 AI 啟動失敗。");
+      setStatus("error");
+      await client.stop();
+      clientRef.current = null;
+      setActive(false);
+    }
   }
 
-  const running = status === "connecting" || status === "buffering" || status === "running";
+  async function stopAi(): Promise<void> {
+    const client = clientRef.current;
+    clientRef.current = null;
+    if (client) await client.stop();
+    monitorRef.current?.setOriginalVolume(1);
+    setActive(false);
+    setStatus("stopped");
+    setDetail(sourcesRef.current ? "來源聲音正在播放" : "選擇來源後會直接播放聲音");
+  }
+
   return <section className="realtime-workspace">
     <article className="panel realtime-guide">
-      <div className="panel-heading"><span className="step-number">01</span><div><h2>選擇歌曲</h2><p>開啟歌曲播放分頁</p></div></div>
-      <ol className="instruction-list"><li>點擊下方按鈕</li><li>分享視窗選擇正在播放歌曲的分頁</li><li>一定要勾選「分享分頁音訊」</li><li>允許麥克風後戴上耳機</li></ol>
-      <button type="button" className="secondary-action" onClick={prepareSources} disabled={preparing || running}>{preparing ? "正在取得權限…" : sourcesReady ? "重新選擇來源" : "允許分頁音訊與麥克風"}</button>
+      <div className="panel-heading"><span className="step-number">01</span><div><h2>選擇分頁</h2><p>歌曲播放分頁</p></div></div>
+      <ol className="instruction-list"><li>點擊選擇來源</li><li>選擇正在播放歌曲的分頁</li><li>勾選「分享分頁音訊」</li></ol>
+      <button type="button" className="secondary-action" onClick={prepareSources} disabled={preparing || active}>{preparing ? "正在取得權限…" : sourcesReady ? "重新選擇來源" : "選擇來源"}</button>
     </article>
 
     <article className="panel source-panel">
-      <div className="panel-heading"><span className="step-number">02</span><div><h2>音訊來源</h2><p>歌曲＋麥克風</p></div></div>
-      <div className="source-check"><span className={sourcesReady ? "source-dot ready" : "source-dot"} /><div><strong>分頁伴奏來源</strong><small>{musicLabel}</small></div></div>
-      <div className="source-check"><span className={sourcesReady ? "source-dot ready" : "source-dot"} /><div><strong>你的麥克風</strong><small>{microphoneLabel}</small></div></div>
-      <p className="headphone-warning">請使用耳機，避免伴奏重新進入麥克風造成回授。</p>
+      <div className="panel-heading"><span className="step-number">02</span><div><h2>音訊來源</h2><p>分頁＋麥克風</p></div></div>
+      <div className="source-check"><span className={sourcesReady ? "source-dot ready" : "source-dot"} /><div><strong>歌曲</strong><small>{musicLabel}</small></div></div>
+      <div className="source-check"><span className={sourcesReady ? "source-dot ready" : "source-dot"} /><div><strong>麥克風</strong><small>{microphoneLabel}</small></div></div>
+      <p className="headphone-warning">請戴耳機，避免回授。</p>
     </article>
 
     <article className="panel realtime-control">
-      <div className="panel-heading"><span className="step-number">03</span><div><h2>AI 伴唱</h2><p>約 {config?.bufferSeconds ?? 4} 秒啟動</p></div></div>
-      <div className="engine-state"><div><span className={`engine-light ${status}`} /><strong>{statusText[status]}</strong><small>{detail || config?.modelFamily || "等待來源"}</small></div>{latency !== null && <b>{latency} ms</b>}</div>
-      {config && !config.enabled && <p className="service-notice"><strong>即時伴唱準備中</strong><span>音軌分離功能可正常使用</span></p>}
-      <div className="action-row"><button type="button" className="primary-action" disabled={!sourcesReady || !config?.enabled || running} onClick={startRealtimeAi}>開始即時 AI</button><button type="button" className="stop-action" disabled={!running} onClick={stopRealtimeAi}>停止</button></div>
+      <div className="panel-heading"><span className="step-number">03</span><div><h2>本機 AI</h2><p>約 6 秒緩衝</p></div></div>
+      <div className="engine-state"><div><span className={`engine-light ${status}`} /><strong>{statusText[status]}</strong><small>{detail}</small></div><b>{status === "running" ? "HTDemucs" : "LOCAL"}</b></div>
+      <p className="privacy-note">聲音只在此裝置處理，不會上傳。</p>
+      <div className="action-row"><button type="button" className="primary-action" disabled={!sourcesReady || active} onClick={startAi}>開始即時 AI</button><button type="button" className="stop-action" disabled={!active} onClick={stopAi}>停止 AI</button></div>
       {error && <p className="error-message">{error}</p>}
     </article>
   </section>;
 }
 
-function getRealtimeOwnerId(): string {
-  const key = "ai-karaoke-session";
-  let value = localStorage.getItem(key);
-  if (!value) { value = crypto.randomUUID(); localStorage.setItem(key, value); }
-  return value;
+function stopTracks(sources: CapturedSources | null): void {
+  sources?.music.getTracks().forEach((track) => track.stop());
+  sources?.microphone.getTracks().forEach((track) => track.stop());
 }

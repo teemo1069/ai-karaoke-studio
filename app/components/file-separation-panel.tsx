@@ -1,102 +1,199 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ApiError, SeparationJob, SeparationMode, SeparationTier, UploadTicket } from "@/app/lib/contracts";
-import { isTerminalJob } from "@/app/lib/contracts";
+import { LOCAL_AI_SAMPLE_RATE, safeDownloadName } from "@/packages/audio-engine/src/local-audio";
+import type { LocalSeparationMode, LocalSeparatorRequest, LocalSeparatorResponse } from "@/packages/audio-engine/src/local-separator-protocol";
+import LocalSeparatorWorker from "@/packages/audio-engine/src/local-separator.worker.ts?worker&inline";
 
-const statusLabels: Record<string, string> = {
-  uploading: "上傳中", queued: "等待 AI Worker", preprocessing: "音訊標準化",
-  separating: "AI 分離中", postprocessing: "音軌拼接", quality_check: "品質檢查",
-  encoding: "輸出轉檔", publishing: "準備下載", ready: "處理完成",
-  failed_retryable: "暫時失敗，準備重試", failed_permanent: "處理失敗", cancelled: "已取消",
+type Phase = "idle" | "decoding" | "model" | "separating" | "encoding" | "ready";
+type OutputStem = "vocals" | "instrumental" | "drums" | "bass" | "other";
+type OutputFile = { stem: OutputStem; url: string; downloadName: string };
+
+const stemLabels: Record<OutputStem, string> = {
+  vocals: "人聲",
+  instrumental: "伴奏",
+  drums: "鼓",
+  bass: "貝斯",
+  other: "其他樂器",
 };
 
-function getSessionId() {
-  const key = "ai-karaoke-session";
-  let value = localStorage.getItem(key);
-  if (!value) { value = crypto.randomUUID(); localStorage.setItem(key, value); }
-  return value;
-}
-
-async function readError(response: Response) {
-  const payload = (await response.json().catch(() => null)) as ApiError | null;
-  return payload?.error.message ?? `請求失敗（${response.status}）`;
-}
+const phaseLabels: Record<Phase, string> = {
+  idle: "尚未開始",
+  decoding: "讀取音訊",
+  model: "載入 AI 模型",
+  separating: "AI 分離中",
+  encoding: "製作 WAV",
+  ready: "完成",
+};
 
 export function FileSeparationPanel() {
   const [file, setFile] = useState<File | null>(null);
-  const [tier, setTier] = useState<SeparationTier>("fast");
-  const [mode, setMode] = useState<SeparationMode>("two_stem");
-  const [uploadProgress, setUploadProgress] = useState(0);
+  const [mode, setMode] = useState<LocalSeparationMode>("two_stem");
+  const [phase, setPhase] = useState<Phase>("idle");
+  const [progress, setProgress] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [job, setJob] = useState<SeparationJob | null>(null);
-  const pollRef = useRef<number | null>(null);
-  const activeJobId = job?.id;
-  const activeJobStatus = job?.status;
+  const [backend, setBackend] = useState("");
+  const [results, setResults] = useState<OutputFile[]>([]);
+  const workerRef = useRef<Worker | null>(null);
+  const resultUrlsRef = useRef<string[]>([]);
   const localUrl = useMemo(() => file ? URL.createObjectURL(file) : "", [file]);
+  const selectedSummary = file
+    ? `${file.name} · ${(file.size / 1024 / 1024).toFixed(1)} MB`
+    : "MP3、WAV、FLAC、M4A、MP4";
 
   useEffect(() => () => { if (localUrl) URL.revokeObjectURL(localUrl); }, [localUrl]);
-  useEffect(() => {
-    if (!activeJobId || !activeJobStatus || isTerminalJob(activeJobStatus)) return;
-    pollRef.current = window.setInterval(async () => {
-      const response = await fetch(`/api/separations/${activeJobId}`, { headers: { "x-ai-karaoke-session": getSessionId() } });
-      if (response.ok) setJob((await response.json()) as SeparationJob);
-    }, 2500);
-    return () => { if (pollRef.current) window.clearInterval(pollRef.current); };
-  }, [activeJobId, activeJobStatus]);
+  useEffect(() => () => {
+    workerRef.current?.terminate();
+    resultUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+  }, []);
 
-  const selectedSummary = useMemo(() => file ? `${file.name} · ${(file.size / 1024 / 1024).toFixed(1)} MB` : "支援 MP3、WAV、FLAC、M4A、MP4，單檔上限 250MB", [file]);
+  function clearResults(): void {
+    resultUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    resultUrlsRef.current = [];
+    setResults([]);
+  }
 
-  async function startSeparation() {
+  function chooseFile(next: File | null): void {
+    if (busy) return;
+    clearResults();
+    setError("");
+    setPhase("idle");
+    setProgress(0);
+    setFile(next);
+  }
+
+  async function startSeparation(): Promise<void> {
     if (!file || busy) return;
-    setBusy(true); setError(""); setJob(null); setUploadProgress(0);
-    const sessionId = getSessionId();
+    if (file.size > 250 * 1024 * 1024) {
+      setError("檔案不可超過 250MB。");
+      return;
+    }
+    clearResults();
+    setBusy(true);
+    setError("");
+    setBackend("");
+    setPhase("decoding");
+    setProgress(3);
+
     try {
-      const ticketResponse = await fetch("/api/uploads/initiate", {
-        method: "POST", headers: { "content-type": "application/json", "x-ai-karaoke-session": sessionId },
-        body: JSON.stringify({ filename: file.name, mimeType: file.type || "audio/mpeg", sizeBytes: file.size }),
+      const context = new AudioContext({ sampleRate: LOCAL_AI_SAMPLE_RATE });
+      let audio: AudioBuffer;
+      try {
+        audio = await context.decodeAudioData(await file.arrayBuffer());
+      } finally {
+        await context.close();
+      }
+      const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8;
+      const durationLimit = memory <= 4 ? 8 * 60 : 20 * 60;
+      if (audio.duration > durationLimit) throw new Error(`這台裝置單次最多處理 ${durationLimit / 60} 分鐘音訊。`);
+      const left = new Float32Array(audio.getChannelData(0));
+      const right = new Float32Array(audio.numberOfChannels > 1 ? audio.getChannelData(1) : audio.getChannelData(0));
+      const requestId = createRequestId();
+      const worker = new LocalSeparatorWorker({ name: "local-ai-separator" });
+      workerRef.current = worker;
+      worker.onmessage = (event: MessageEvent<LocalSeparatorResponse>) => handleWorkerMessage(event.data, requestId, file.name);
+      worker.onerror = (event) => {
+        const reason = event.message?.trim();
+        finishWithError(reason ? `本機 AI 啟動失敗：${reason}` : "本機 AI Worker 啟動失敗。");
+      };
+      const request: LocalSeparatorRequest = { type: "separate", requestId, mode, left: left.buffer, right: right.buffer };
+      worker.postMessage(request, [left.buffer, right.buffer]);
+    } catch (caught) {
+      finishWithError(caught instanceof Error ? readableDecodeError(caught.message) : "無法讀取這個檔案。");
+    }
+  }
+
+  function handleWorkerMessage(message: LocalSeparatorResponse, requestId: string, sourceName: string): void {
+    if (message.type === "model-progress") {
+      const ratio = message.total > 0 ? message.loaded / message.total : 0;
+      setPhase("model");
+      setProgress(5 + Math.round(ratio * 25));
+      return;
+    }
+    if (message.type === "ready") {
+      setBackend(message.backend);
+      setPhase("separating");
+      setProgress(30);
+      return;
+    }
+    if (message.type === "separation-progress" && message.requestId === requestId) {
+      setPhase("separating");
+      setProgress(30 + Math.round(message.progress * 62));
+      return;
+    }
+    if (message.type === "encoding" && message.requestId === requestId) {
+      setPhase("encoding");
+      setProgress(94);
+      return;
+    }
+    if (message.type === "file-result" && message.requestId === requestId) {
+      const base = safeDownloadName(sourceName);
+      const nextResults = message.files.map(({ stem, wav }) => {
+        const url = URL.createObjectURL(new Blob([wav], { type: "audio/wav" }));
+        resultUrlsRef.current.push(url);
+        return { stem, url, downloadName: `${base}-${stem}.wav` };
       });
-      if (!ticketResponse.ok) throw new Error(await readError(ticketResponse));
-      const ticket = (await ticketResponse.json()) as UploadTicket;
-      await new Promise<void>((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        xhr.open("PUT", ticket.uploadUrl);
-        xhr.setRequestHeader("content-type", file.type || "audio/mpeg");
-        xhr.setRequestHeader("x-ai-karaoke-session", sessionId);
-        xhr.upload.onprogress = (event) => event.lengthComputable && setUploadProgress(Math.round((event.loaded / event.total) * 100));
-        xhr.onerror = () => reject(new Error("檔案上傳中斷，請重新嘗試。"));
-        xhr.onload = () => xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error(`上傳失敗（${xhr.status}）`));
-        xhr.send(file);
-      });
-      const jobResponse = await fetch("/api/separations", {
-        method: "POST", headers: { "content-type": "application/json", "x-ai-karaoke-session": sessionId },
-        body: JSON.stringify({ uploadId: ticket.uploadId, tier, mode }),
-      });
-      if (!jobResponse.ok) throw new Error(await readError(jobResponse));
-      setJob((await jobResponse.json()) as SeparationJob);
-    } catch (caught) { setError(caught instanceof Error ? caught.message : "建立任務失敗。"); }
-    finally { setBusy(false); }
+      setResults(nextResults);
+      setPhase("ready");
+      setProgress(100);
+      setBusy(false);
+      workerRef.current?.terminate();
+      workerRef.current = null;
+      return;
+    }
+    if (message.type === "error" && (!message.requestId || message.requestId === requestId)) finishWithError(message.message);
+  }
+
+  function cancel(): void {
+    workerRef.current?.terminate();
+    workerRef.current = null;
+    setBusy(false);
+    setPhase("idle");
+    setProgress(0);
+  }
+
+  function finishWithError(message: string): void {
+    workerRef.current?.terminate();
+    workerRef.current = null;
+    setBusy(false);
+    setPhase("idle");
+    setProgress(0);
+    setError(message);
   }
 
   return <section className="workspace-grid separation-workspace">
     <article className="panel upload-panel">
       <div className="panel-heading"><span className="step-number">01</span><div><h2>選擇檔案</h2><p>{selectedSummary}</p></div></div>
-      <label className="dropzone"><input type="file" accept="audio/*,video/mp4,video/webm" onChange={(event) => setFile(event.target.files?.[0] ?? null)} /><span className="dropzone-title">{file ? "更換檔案" : "選擇歌曲或影片"}</span><span>檔案預設 24 小時後刪除</span></label>
+      <label className="dropzone"><input type="file" disabled={busy} accept="audio/*,video/mp4,video/webm" onChange={(event) => chooseFile(event.target.files?.[0] ?? null)} /><span className="dropzone-title">{file ? "更換檔案" : "選擇歌曲或影片"}</span><span>檔案不會上傳</span></label>
       {localUrl && <audio className="source-player" controls preload="metadata" src={localUrl} />}
     </article>
+
     <article className="panel settings-panel">
-      <div className="panel-heading"><span className="step-number">02</span><div><h2>分離設定</h2><p>選擇品質與音軌</p></div></div>
-      <fieldset><legend>品質</legend><div className="segmented"><button type="button" className={tier === "fast" ? "active" : ""} onClick={() => setTier("fast")}>快速</button><button type="button" className={tier === "studio" ? "active" : ""} onClick={() => setTier("studio")}>Studio</button></div></fieldset>
-      <fieldset><legend>輸出音軌</legend><div className="segmented"><button type="button" className={mode === "two_stem" ? "active" : ""} onClick={() => setMode("two_stem")}>人聲＋伴奏</button><button type="button" className={mode === "four_stem" ? "active" : ""} onClick={() => setMode("four_stem")}>四軌</button></div></fieldset>
-      <button className="primary-action" type="button" disabled={!file || busy} onClick={startSeparation}>{busy ? "正在建立任務…" : "開始 AI 分離"}</button>
+      <div className="panel-heading"><span className="step-number">02</span><div><h2>輸出音軌</h2><p>HTDemucs 本機 AI</p></div></div>
+      <fieldset><legend>音軌</legend><div className="segmented"><button disabled={busy} type="button" className={mode === "two_stem" ? "active" : ""} onClick={() => setMode("two_stem")}>人聲＋伴奏</button><button disabled={busy} type="button" className={mode === "four_stem" ? "active" : ""} onClick={() => setMode("four_stem")}>四軌</button></div></fieldset>
+      <p className="privacy-note">AI 在此裝置執行，不需帳號或 API Key。</p>
+      <button className="primary-action" type="button" disabled={!file || busy} onClick={startSeparation}>{busy ? phaseLabels[phase] : "開始 AI 分離"}</button>
+      {busy && <button className="cancel-action" type="button" onClick={cancel}>取消</button>}
     </article>
+
     <article className="panel status-panel">
-      <div className="panel-heading"><span className="step-number">03</span><div><h2>處理狀態</h2><p>即時顯示進度</p></div></div>
-      {!job && !busy && <div className="empty-state">尚未建立分離任務</div>}
-      {busy && <div className="progress-block"><div className="progress-meta"><span>上傳原始檔</span><strong>{uploadProgress}%</strong></div><div className="progress-track"><span style={{ width: `${uploadProgress}%` }} /></div></div>}
-      {job && <div className="progress-block"><div className="progress-meta"><span>{statusLabels[job.status] ?? job.stage}</span><strong>{job.progress}%</strong></div><div className="progress-track"><span style={{ width: `${job.progress}%` }} /></div><dl className="job-meta"><div><dt>任務</dt><dd>{job.id.slice(0, 8)}</dd></div><div><dt>模式</dt><dd>{job.requestedTier} / {job.requestedMode}</dd></div><div><dt>模型</dt><dd>{job.resolvedModel ?? "等待路由"}</dd></div></dl>{job.status === "queued" && <p className="notice">任務已進入 GPU 處理佇列。</p>}</div>}
+      <div className="panel-heading"><span className="step-number">03</span><div><h2>輸出結果</h2><p>{backend || "本機處理"}</p></div></div>
+      {phase === "idle" && results.length === 0 && <div className="empty-state">尚未開始</div>}
+      {busy && <div className="progress-block"><div className="progress-meta"><span>{phaseLabels[phase]}</span><strong>{progress}%</strong></div><div className="progress-track"><span style={{ width: `${progress}%` }} /></div></div>}
+      {results.length > 0 && <div className="result-list">{results.map((result) => <div className="result-item" key={result.stem}><div><strong>{stemLabels[result.stem]}</strong><a className="download-action" href={result.url} download={result.downloadName}>下載 WAV</a></div><audio controls preload="metadata" src={result.url} /></div>)}</div>}
       {error && <p className="error-message">{error}</p>}
     </article>
   </section>;
+}
+
+function createRequestId(): string {
+  const bytes = new Uint32Array(2);
+  crypto.getRandomValues(bytes);
+  return `${bytes[0].toString(16)}${bytes[1].toString(16)}`;
+}
+
+function readableDecodeError(message: string): string {
+  if (/decode|encoding|format|supported/i.test(message)) return "瀏覽器無法讀取這個格式，請改用 MP3、WAV、FLAC 或 M4A。";
+  return message;
 }

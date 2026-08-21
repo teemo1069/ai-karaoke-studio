@@ -1,0 +1,218 @@
+import { LOCAL_AI_SEGMENT_SAMPLES } from "./local-audio";
+import type { LocalSeparatorRequest, LocalSeparatorResponse } from "./local-separator-protocol";
+import LocalSeparatorWorker from "./local-separator.worker.ts?worker&inline";
+import type { RealtimeClientStatus } from "./realtime-client";
+
+export type LocalRealtimeClientOptions = {
+  microphoneGain?: number;
+  onStatus?: (status: RealtimeClientStatus, detail?: string) => void;
+  onModelProgress?: (progress: number) => void;
+  onPlaybackStart?: () => void;
+  onFallback?: () => void;
+};
+
+export class LocalRealtimeAiClient {
+  private readonly options: LocalRealtimeClientOptions;
+  private context: AudioContext | null = null;
+  private worker: Worker | null = null;
+  private captureNode: AudioWorkletNode | null = null;
+  private musicSource: MediaStreamAudioSourceNode | null = null;
+  private micSource: MediaStreamAudioSourceNode | null = null;
+  private micGain: GainNode | null = null;
+  private outputGain: GainNode | null = null;
+  private silent: GainNode | null = null;
+  private left = new Float32Array(LOCAL_AI_SEGMENT_SAMPLES);
+  private right = new Float32Array(LOCAL_AI_SEGMENT_SAMPLES);
+  private frames = 0;
+  private modelReady = false;
+  private processing = false;
+  private pending: { left: Float32Array; right: Float32Array }[] = [];
+  private nextPlaybackTime = 0;
+  private firstPlayback = true;
+  private stopped = false;
+
+  constructor(options: LocalRealtimeClientOptions = {}) {
+    this.options = options;
+  }
+
+  async start(musicStream: MediaStream, microphoneStream: MediaStream): Promise<void> {
+    if (this.context || this.worker) throw new Error("本機 AI 已經啟動。");
+    this.stopped = false;
+    this.options.onStatus?.("connecting", "載入本機 AI 模型");
+    const context = new AudioContext({ latencyHint: "interactive", sampleRate: 44_100 });
+    this.context = context;
+    await addInlineAudioWorklet(context, "/worklets/pcm-capture-processor.js");
+    await context.resume();
+
+    this.outputGain = context.createGain();
+    this.outputGain.gain.value = 0.92;
+    this.outputGain.connect(context.destination);
+    this.micGain = context.createGain();
+    this.micGain.gain.value = this.options.microphoneGain ?? 0.85;
+    this.micSource = context.createMediaStreamSource(microphoneStream);
+    this.micSource.connect(this.micGain).connect(this.outputGain);
+
+    this.musicSource = context.createMediaStreamSource(musicStream);
+    this.captureNode = new AudioWorkletNode(context, "pcm-capture-processor", {
+      numberOfInputs: 1,
+      numberOfOutputs: 1,
+      outputChannelCount: [2],
+    });
+    this.silent = context.createGain();
+    this.silent.gain.value = 0;
+    this.musicSource.connect(this.captureNode).connect(this.silent).connect(context.destination);
+    this.captureNode.port.onmessage = (event: MessageEvent<ArrayBuffer>) => this.capture(event.data);
+
+    const worker = new LocalSeparatorWorker({ name: "local-ai-realtime" });
+    this.worker = worker;
+    worker.onmessage = (event: MessageEvent<LocalSeparatorResponse>) => this.handleWorkerMessage(event.data);
+    worker.onerror = (event) => this.fail(event.message?.trim() ? `本機 AI 啟動失敗：${event.message}` : "本機 AI Worker 啟動失敗。");
+    const request: LocalSeparatorRequest = { type: "initialize" };
+    worker.postMessage(request);
+  }
+
+  private capture(buffer: ArrayBuffer): void {
+    if (this.stopped) return;
+    const interleaved = new Float32Array(buffer);
+    const incomingFrames = Math.floor(interleaved.length / 2);
+    let sourceFrame = 0;
+    while (sourceFrame < incomingFrames) {
+      const writable = Math.min(incomingFrames - sourceFrame, LOCAL_AI_SEGMENT_SAMPLES - this.frames);
+      for (let index = 0; index < writable; index += 1) {
+        const sourceIndex = (sourceFrame + index) * 2;
+        this.left[this.frames + index] = interleaved[sourceIndex];
+        this.right[this.frames + index] = interleaved[sourceIndex + 1];
+      }
+      this.frames += writable;
+      sourceFrame += writable;
+      if (this.frames === LOCAL_AI_SEGMENT_SAMPLES) {
+        this.pending.push({ left: this.left, right: this.right });
+        if (this.pending.length > 2) this.pending.shift();
+        this.left = new Float32Array(LOCAL_AI_SEGMENT_SAMPLES);
+        this.right = new Float32Array(LOCAL_AI_SEGMENT_SAMPLES);
+        this.frames = 0;
+        this.processNext();
+      }
+    }
+  }
+
+  private processNext(): void {
+    if (!this.worker || !this.modelReady || this.processing || this.pending.length === 0) return;
+    const chunk = this.pending.shift();
+    if (!chunk) return;
+    this.processing = true;
+    const requestId = createRequestId();
+    const leftBuffer = toArrayBuffer(chunk.left);
+    const rightBuffer = toArrayBuffer(chunk.right);
+    const request: LocalSeparatorRequest = {
+      type: "separate",
+      requestId,
+      mode: "instrumental",
+      left: leftBuffer,
+      right: rightBuffer,
+    };
+    this.worker.postMessage(request, [leftBuffer, rightBuffer]);
+  }
+
+  private handleWorkerMessage(message: LocalSeparatorResponse): void {
+    if (message.type === "model-progress") {
+      const progress = message.total > 0 ? message.loaded / message.total : 0;
+      this.options.onModelProgress?.(progress);
+      this.options.onStatus?.("connecting", `${message.cached ? "讀取" : "下載"} AI 模型 ${Math.round(progress * 100)}%`);
+      return;
+    }
+    if (message.type === "ready") {
+      if (message.backend !== "WebGPU") {
+        this.fail("此裝置不支援 WebGPU，已維持原音播放。音軌分離仍可使用。");
+        return;
+      }
+      this.modelReady = true;
+      this.options.onStatus?.("buffering", `${message.backend}・累積約 6 秒音訊`);
+      this.processNext();
+      return;
+    }
+    if (message.type === "separation-progress") {
+      this.options.onStatus?.("buffering", `AI 處理 ${Math.round(message.progress * 100)}%`);
+      return;
+    }
+    if (message.type === "instrumental-result") {
+      this.processing = false;
+      this.play(new Float32Array(message.left), new Float32Array(message.right));
+      this.processNext();
+      return;
+    }
+    if (message.type === "error") this.fail(message.message);
+  }
+
+  private play(left: Float32Array, right: Float32Array): void {
+    if (!this.context || !this.outputGain || this.stopped) return;
+    const length = Math.min(left.length, right.length);
+    const buffer = this.context.createBuffer(2, length, this.context.sampleRate);
+    buffer.getChannelData(0).set(left.subarray(0, length));
+    buffer.getChannelData(1).set(right.subarray(0, length));
+    const source = this.context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(this.outputGain);
+    const earliest = this.context.currentTime + 0.08;
+    this.nextPlaybackTime = Math.max(this.nextPlaybackTime, earliest);
+    source.start(this.nextPlaybackTime);
+    this.nextPlaybackTime += buffer.duration;
+    if (this.firstPlayback) {
+      this.firstPlayback = false;
+      this.options.onPlaybackStart?.();
+    }
+    this.options.onStatus?.("running", "本機 AI 伴奏播放中");
+  }
+
+  private fail(message: string): void {
+    if (this.stopped) return;
+    this.stopped = true;
+    this.options.onStatus?.("error", message);
+    this.options.onFallback?.();
+    void this.cleanup();
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    await this.cleanup();
+    this.options.onFallback?.();
+    this.options.onStatus?.("stopped");
+  }
+
+  private async cleanup(): Promise<void> {
+    this.captureNode?.port.close();
+    this.captureNode?.disconnect();
+    this.musicSource?.disconnect();
+    this.micSource?.disconnect();
+    this.micGain?.disconnect();
+    this.outputGain?.disconnect();
+    this.silent?.disconnect();
+    this.worker?.terminate();
+    this.worker = null;
+    if (this.context && this.context.state !== "closed") await this.context.close();
+    this.context = null;
+    this.pending = [];
+  }
+}
+
+function createRequestId(): string {
+  const bytes = new Uint32Array(2);
+  crypto.getRandomValues(bytes);
+  return `${bytes[0].toString(16)}${bytes[1].toString(16)}`;
+}
+
+function toArrayBuffer(view: Float32Array): ArrayBuffer {
+  if (view.buffer instanceof ArrayBuffer && view.byteOffset === 0 && view.byteLength === view.buffer.byteLength) return view.buffer;
+  return view.slice().buffer as ArrayBuffer;
+}
+
+async function addInlineAudioWorklet(context: AudioContext, sourceUrl: string): Promise<void> {
+  const response = await fetch(sourceUrl, { credentials: "same-origin" });
+  if (!response.ok) throw new Error(`音訊處理器載入失敗（${response.status}）。`);
+  const objectUrl = URL.createObjectURL(new Blob([await response.text()], { type: "application/javascript" }));
+  try {
+    await context.audioWorklet.addModule(objectUrl);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}

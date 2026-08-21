@@ -15,14 +15,14 @@ export function StudioShell() {
       <section className="poster-hero" aria-labelledby="studio-title">
         <header className="studio-header">
           <div className="hero-copy">
-            <div className="poster-kicker"><span>AI 音樂工具</span><b>01</b></div>
+            <div className="poster-kicker"><span>本機 AI 音樂工具</span><b>01</b></div>
             <p className="eyebrow">AI KARAOKE</p>
             <h1 id="studio-title">
               {realtime ? <>即時 AI<br /><em>KTV</em></> : <>AI 音軌<br /><em>分離</em></>}
             </h1>
-            <p className="lead">{realtime ? "即時去人聲，直接開唱。" : "上傳歌曲，輸出獨立音軌。"}</p>
+            <p className="lead">{realtime ? "本機去人聲，直接開唱。" : "選擇歌曲，輸出獨立音軌。"}</p>
             <div className="hero-features" aria-label="系統特色">
-              <span>AI 去人聲</span><span>即時伴唱</span><span>高品質輸出</span>
+              <span>本機 AI</span><span>不需上傳</span><span>免費使用</span>
             </div>
           </div>
           <div className="poster-seal" aria-label="AI 音樂工具">
@@ -34,7 +34,7 @@ export function StudioShell() {
       <section className="studio-console" aria-label="AI 音訊工作區">
         <div className="console-heading">
           <div><span className="chapter-mark">功能</span><h2>選擇工具</h2></div>
-          <p>即時伴唱或音軌分離。</p>
+          <p>即時伴唱・音軌分離</p>
         </div>
         <nav className="workspace-tabs" aria-label="功能切換">
           <button type="button" aria-pressed={realtime} className={realtime ? "active" : ""} onClick={() => setWorkspace("realtime")}>
@@ -48,7 +48,7 @@ export function StudioShell() {
           {realtime ? <RealtimeKaraokePanel /> : <FileSeparationPanel />}
         </div>
       </section>
-      <footer className="studio-footer"><span>AI KARAOKE</span><span>即時伴唱・音軌分離</span></footer>
+      <footer className="studio-footer"><span>AI KARAOKE</span><span>本機運算・音訊不上傳</span></footer>
     </main>
   );
 }

@@ -28,9 +28,24 @@ test("renders the AI Karaoke Studio product shell", async () => {
   );
   assert.equal(response.headers.get("x-content-type-options"), "nosniff");
   assert.equal(response.headers.get("x-frame-options"), "DENY");
-  assert.match(response.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/);
+  assert.equal(response.headers.get("cross-origin-embedder-policy"), "require-corp");
+  const csp = response.headers.get("content-security-policy") ?? "";
+  assert.match(csp, /frame-ancestors 'none'/);
+  assert.match(csp, /huggingface\.co/);
+  assert.match(csp, /hf\.co/);
+  assert.match(csp, /'wasm-unsafe-eval'/);
+  assert.match(csp, /worker-src 'self' blob:/);
   const html = await response.text();
   assert.match(html, /<title>AI Karaoke｜即時伴唱與音軌分離<\/title>/i);
   assert.match(html, /即時 AI KTV/);
   assert.match(html, /AI 音軌分離/);
+  assert.match(html, /本機運算・音訊不上傳/);
+  assert.doesNotMatch(html, /等待 AI Worker/);
+
+  const removedApiResponse = await worker.fetch(
+    new Request("http://localhost/api/uploads/initiate", { method: "POST" }),
+    { ASSETS: { fetch: async () => new Response("Not found", { status: 404 }) } },
+    { waitUntil() {}, passThroughOnException() {} },
+  );
+  assert.equal(removedApiResponse.status, 404);
 });
