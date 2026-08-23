@@ -10,7 +10,7 @@ import {
 
 test("live AI timeout limits are finite and suitable for realtime use", () => {
   assert.equal(LIVE_AI_MODEL_STALL_TIMEOUT_MS, 45_000);
-  assert.equal(LIVE_AI_ENGINE_TIMEOUT_MS, 25_000);
+  assert.equal(LIVE_AI_ENGINE_TIMEOUT_MS, 120_000);
   assert.equal(LIVE_AI_INFERENCE_TIMEOUT_MS, 30_000);
   assert.equal(supportsWebGpu({}), false);
   assert.equal(supportsWebGpu({ gpu: {} }), true);
@@ -31,7 +31,7 @@ test("live mode never starts the slow WASM engine when WebGPU is unavailable", a
   assert.equal(fallbacks, 1);
   assert.deepEqual(statuses.at(-1), {
     status: "buffering",
-    detail: "即時模式持續運作・AI 精修需要 WebGPU",
+    detail: "目前僅用中央聲道抑制・AI 分離需要 WebGPU",
   });
   await client.stop();
 });
@@ -49,7 +49,11 @@ test("a stalled WebGPU engine falls back instead of waiting indefinitely", async
 
   await client.start(mocks.musicStream, null);
   const worker = mocks.workers[0];
-  assert.deepEqual(worker.posts[0], { type: "initialize", backendPreference: "webgpu" });
+  assert.deepEqual(worker.posts[0], {
+    type: "initialize",
+    backendPreference: "webgpu",
+    assetBaseUrl: "https://example.test/app/",
+  });
   worker.emit({ type: "engine-progress", backend: "WebGPU" });
   await new Promise((resolve) => setTimeout(resolve, 20));
 
@@ -57,7 +61,7 @@ test("a stalled WebGPU engine falls back instead of waiting indefinitely", async
   assert.equal(fallbacks, 1);
   assert.deepEqual(statuses.at(-1), {
     status: "buffering",
-    detail: "AI 引擎建立逾時・即時模式持續運作",
+    detail: "AI 引擎建立逾時・目前僅用中央聲道抑制",
   });
   await client.stop();
 });
@@ -85,7 +89,7 @@ test("slow inference also returns to immediate vocal reduction", async (context)
   assert.equal(fallbacks, 1);
   assert.deepEqual(statuses.at(-1), {
     status: "buffering",
-    detail: "AI 精修速度不足・即時模式持續運作",
+    detail: "AI 分離速度不足・目前僅用中央聲道抑制",
   });
   await client.stop();
 });
@@ -96,6 +100,7 @@ function installBrowserAudioMocks(context, { webGpu }) {
     ["AudioContext", Object.getOwnPropertyDescriptor(globalThis, "AudioContext")],
     ["AudioWorkletNode", Object.getOwnPropertyDescriptor(globalThis, "AudioWorkletNode")],
     ["Worker", Object.getOwnPropertyDescriptor(globalThis, "Worker")],
+    ["document", Object.getOwnPropertyDescriptor(globalThis, "document")],
   ]);
   const originalFetch = globalThis.fetch;
   const originalCreateObjectUrl = URL.createObjectURL;
@@ -144,6 +149,10 @@ function installBrowserAudioMocks(context, { webGpu }) {
   Object.defineProperty(globalThis, "AudioContext", { configurable: true, value: AudioContextMock });
   Object.defineProperty(globalThis, "AudioWorkletNode", { configurable: true, value: AudioWorkletNodeMock });
   Object.defineProperty(globalThis, "Worker", { configurable: true, value: WorkerMock });
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: { baseURI: "https://example.test/app/" },
+  });
   globalThis.fetch = async (url) => new Response(
     String(url).includes("/workers/") ? "x".repeat(100_001) : "registerProcessor('pcm-capture-processor', class {});",
     { status: 200 },

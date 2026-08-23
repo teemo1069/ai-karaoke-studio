@@ -1,9 +1,9 @@
-const WORKER_URL = "/workers/local-separator.js";
+import { browserAssetUrl } from "./browser-assets";
 
 const workerObjectUrls = new WeakMap<Worker, string>();
 
 export async function createLocalSeparatorWorker(name: string): Promise<Worker> {
-  const response = await fetch(WORKER_URL, {
+  const response = await fetch(browserAssetUrl("workers/local-separator.js"), {
     cache: "no-cache",
     credentials: "same-origin",
   });

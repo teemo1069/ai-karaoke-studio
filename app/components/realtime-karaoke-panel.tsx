@@ -11,12 +11,14 @@ import {
 import type { RealtimeClientStatus } from "@/packages/audio-engine/src/realtime-client";
 
 const statusText: Record<RealtimeClientStatus, string> = {
-  connecting: "即時去人聲中",
-  buffering: "即時去人聲中",
+  connecting: "載入本機 AI",
+  buffering: "即時抑制中",
   running: "AI 伴奏播放中",
   stopped: "原音播放",
-  error: "即時去人聲中",
+  error: "即時抑制中",
 };
+
+type EngineMode = "idle" | "loading" | "dsp" | "ai";
 
 export function RealtimeKaraokePanel() {
   const [sourcesReady, setSourcesReady] = useState(false);
@@ -30,6 +32,7 @@ export function RealtimeKaraokePanel() {
   const [error, setError] = useState("");
   const [preparing, setPreparing] = useState(false);
   const [active, setActive] = useState(false);
+  const [engineMode, setEngineMode] = useState<EngineMode>("idle");
   const sourcesRef = useRef<CapturedSources | null>(null);
   const monitorRef = useRef<CapturedTabMonitor | null>(null);
   const clientRef = useRef<LocalRealtimeAiClient | null>(null);
@@ -135,18 +138,26 @@ export function RealtimeKaraokePanel() {
     monitorRef.current?.setOriginalVolume(1);
     monitorRef.current?.setVocalReduction(true);
     setStatus("connecting");
+    setEngineMode("loading");
     setDetail("已啟動即時人聲抑制・準備 AI 精修");
     const client = new LocalRealtimeAiClient({
       onStatus: (next, message) => {
         setStatus(next);
         if (message) setDetail(message);
+        if (next === "running") setEngineMode("ai");
         if (next === "error") {
           setError(`AI 精修未啟動，已維持即時人聲抑制。${message ? ` ${message}` : ""}`);
           clientRef.current = null;
         }
       },
-      onPlaybackStart: () => monitorRef.current?.setOriginalVolume(0.1),
-      onFallback: () => monitorRef.current?.setOriginalVolume(1),
+      onPlaybackStart: () => {
+        setEngineMode("ai");
+        monitorRef.current?.setOriginalVolume(0);
+      },
+      onFallback: () => {
+        setEngineMode("dsp");
+        monitorRef.current?.setOriginalVolume(1);
+      },
     });
     clientRef.current = client;
     setActive(true);
@@ -169,6 +180,7 @@ export function RealtimeKaraokePanel() {
     monitorRef.current?.setOriginalVolume(1);
     monitorRef.current?.setVocalReduction(false);
     setActive(false);
+    setEngineMode("idle");
     setStatus("stopped");
     setDetail(sourcesRef.current ? "來源聲音正在播放" : "選擇來源後會直接播放聲音");
   }
@@ -200,7 +212,7 @@ export function RealtimeKaraokePanel() {
 
     <article className="panel realtime-control">
       <div className="panel-heading"><span className="step-number">03</span><div><h2>本機 AI</h2><p>即時抑制・AI 精修</p></div></div>
-      <div className="engine-state"><div><span className={`engine-light ${status}`} /><strong>{statusText[status]}</strong><small>{detail}</small></div><b>{status === "running" ? "HTDemucs" : active ? "HYBRID" : "LOCAL"}</b></div>
+      <div className="engine-state"><div><span className={`engine-light ${status}`} /><strong>{statusText[status]}</strong><small>{detail}</small></div><b>{engineMode === "ai" ? "HTDemucs" : engineMode === "loading" ? "載入中" : engineMode === "dsp" ? "DSP" : "LOCAL"}</b></div>
       <p className="privacy-note">聲音只在此裝置處理，不會上傳。</p>
       <div className="action-row"><button type="button" className="primary-action" disabled={!sourcesReady || active} onClick={startAi}>開始即時 AI</button><button type="button" className="stop-action" disabled={!active} onClick={stopAi}>停止 AI</button></div>
       {error && <p className="error-message">{error}</p>}

@@ -2,8 +2,7 @@
 
 免費、本機執行的 AI 伴唱與音軌分離網站。
 
-- 網站：<https://ai-karaoke-studio.teem0.chatgpt.site>
-- GitHub 入口：<https://teemo1069.github.io/ai-karaoke-studio/>
+- 正式網站：<https://teemo1069.github.io/ai-karaoke-studio/>
 
 ## 功能
 

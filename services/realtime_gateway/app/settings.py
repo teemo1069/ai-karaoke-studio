@@ -10,7 +10,7 @@ class Settings(BaseSettings):
     max_concurrent_inference: int = 1
     max_session_seconds: int = 7_200
     max_frame_bytes: int = 512 * 1024
-    allowed_origins: str = "https://ai-karaoke-studio.teem0.chatgpt.site"
+    allowed_origins: str = "https://teemo1069.github.io"
     signing_secret: str = ""
 
     model_config = SettingsConfigDict(env_prefix="AI_KARAOKE_REALTIME_", extra="ignore")

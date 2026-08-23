@@ -1,4 +1,5 @@
 import { LOCAL_AI_SEGMENT_SAMPLES } from "./local-audio";
+import { browserAssetBaseUrl, browserAssetUrl } from "./browser-assets";
 import type { LocalSeparatorRequest, LocalSeparatorResponse } from "./local-separator-protocol";
 import { createLocalSeparatorWorker, terminateLocalSeparatorWorker } from "./local-separator-worker-loader";
 import type { RealtimeClientStatus } from "./realtime-client";
@@ -15,7 +16,7 @@ export type LocalRealtimeClientOptions = {
 };
 
 export const LIVE_AI_MODEL_STALL_TIMEOUT_MS = 45_000;
-export const LIVE_AI_ENGINE_TIMEOUT_MS = 25_000;
+export const LIVE_AI_ENGINE_TIMEOUT_MS = 120_000;
 export const LIVE_AI_INFERENCE_TIMEOUT_MS = 30_000;
 
 export class LocalRealtimeAiClient {
@@ -52,7 +53,7 @@ export class LocalRealtimeAiClient {
     this.options.onStatus?.("connecting", "載入本機 AI 模型");
     const context = new AudioContext({ latencyHint: "interactive", sampleRate: 44_100 });
     this.context = context;
-    await addInlineAudioWorklet(context, "/worklets/pcm-capture-processor.js");
+    await addInlineAudioWorklet(context, browserAssetUrl("worklets/pcm-capture-processor.js"));
     await context.resume();
 
     this.outputGain = context.createGain();
@@ -77,7 +78,7 @@ export class LocalRealtimeAiClient {
     this.captureNode.port.onmessage = (event: MessageEvent<ArrayBuffer>) => this.capture(event.data);
 
     if (!supportsWebGpu()) {
-      this.continueRealtimeOnly("即時模式持續運作・AI 精修需要 WebGPU");
+      this.continueRealtimeOnly("目前僅用中央聲道抑制・AI 分離需要 WebGPU");
       return;
     }
 
@@ -85,7 +86,7 @@ export class LocalRealtimeAiClient {
       await this.launchWorker("webgpu");
     } catch (error) {
       const message = error instanceof Error ? error.message : "AI Worker 啟動失敗。";
-      this.continueRealtimeOnly(`AI 精修未啟動・${message}`);
+      this.continueRealtimeOnly(`目前僅用中央聲道抑制・${message}`);
     }
   }
 
@@ -111,11 +112,15 @@ export class LocalRealtimeAiClient {
     worker.onmessageerror = () => {
       if (this.worker === worker) this.handleWorkerFailure("本機 AI 通訊失敗，請重新整理後再試。");
     };
-    const request: LocalSeparatorRequest = { type: "initialize", backendPreference };
+    const request: LocalSeparatorRequest = {
+      type: "initialize",
+      backendPreference,
+      assetBaseUrl: browserAssetBaseUrl(),
+    };
     worker.postMessage(request);
     this.armStartupTimeout(
       this.options.modelStallTimeoutMs ?? LIVE_AI_MODEL_STALL_TIMEOUT_MS,
-      "AI 模型載入逾時・即時模式持續運作",
+      "AI 模型載入逾時・目前僅用中央聲道抑制",
     );
   }
 
@@ -162,7 +167,7 @@ export class LocalRealtimeAiClient {
     this.worker.postMessage(request, [leftBuffer, rightBuffer]);
     this.clearInferenceTimer();
     this.inferenceTimer = setTimeout(
-      () => this.continueRealtimeOnly("AI 精修速度不足・即時模式持續運作"),
+      () => this.continueRealtimeOnly("AI 分離速度不足・目前僅用中央聲道抑制"),
       this.options.inferenceTimeoutMs ?? LIVE_AI_INFERENCE_TIMEOUT_MS,
     );
   }
@@ -172,7 +177,7 @@ export class LocalRealtimeAiClient {
       this.options.onStatus?.("connecting", "AI Worker 已啟動・準備模型");
       this.armStartupTimeout(
         this.options.modelStallTimeoutMs ?? LIVE_AI_MODEL_STALL_TIMEOUT_MS,
-        "AI 模型載入逾時・即時模式持續運作",
+        "AI 模型載入逾時・目前僅用中央聲道抑制",
       );
       return;
     }
@@ -182,7 +187,7 @@ export class LocalRealtimeAiClient {
       this.options.onStatus?.("connecting", `${message.cached ? "讀取" : "下載"} AI 模型 ${Math.round(progress * 100)}%`);
       this.armStartupTimeout(
         this.options.modelStallTimeoutMs ?? LIVE_AI_MODEL_STALL_TIMEOUT_MS,
-        "AI 模型載入逾時・即時模式持續運作",
+        "AI 模型載入逾時・目前僅用中央聲道抑制",
       );
       return;
     }
@@ -190,7 +195,7 @@ export class LocalRealtimeAiClient {
       this.options.onStatus?.("connecting", `建立 ${message.backend} AI 引擎`);
       this.armStartupTimeout(
         this.options.engineTimeoutMs ?? LIVE_AI_ENGINE_TIMEOUT_MS,
-        "AI 引擎建立逾時・即時模式持續運作",
+        "AI 引擎建立逾時・目前僅用中央聲道抑制",
       );
       return;
     }
@@ -218,7 +223,7 @@ export class LocalRealtimeAiClient {
   }
 
   private handleWorkerFailure(message: string): void {
-    this.continueRealtimeOnly(`AI 精修未啟動・${message}`);
+    this.continueRealtimeOnly(`目前僅用中央聲道抑制・${message}`);
   }
 
   private continueRealtimeOnly(message: string): void {

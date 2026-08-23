@@ -9,7 +9,7 @@ test("renders the AI Karaoke Studio product shell", async () => {
   assert.ok(aiWorker.size > 100 * 1024 && aiWorker.size < 1024 * 1024);
   const aiWorkerSource = await readFile(new URL("../dist/client/workers/local-separator.js", import.meta.url), "utf8");
   assert.match(aiWorkerSource, /type:\s*"booted"/);
-  assert.match(aiWorkerSource, /\/wasm\/ort-wasm-simd-threaded\.asyncify\.wasm/);
+  assert.match(aiWorkerSource, /wasm\/ort-wasm-simd-threaded\.asyncify\.wasm/);
   const clientFiles = await readdir(new URL("../dist/client", import.meta.url), { recursive: true });
   assert.deepEqual(
     clientFiles.filter((path) => path.endsWith(".wasm")).sort(),
@@ -21,12 +21,13 @@ test("renders the AI Karaoke Studio product shell", async () => {
       .map((path) => readFile(new URL(`../dist/client/${path}`, import.meta.url), "utf8")),
   );
   const browserBundle = browserScripts.join("\n");
-  assert.match(browserBundle, /\/workers\/local-separator\.js/);
+  assert.match(browserBundle, /workers\/local-separator\.js/);
   assert.match(browserBundle, /createObjectURL/);
   assert.match(browserBundle, /麥克風自由開關/);
-  assert.match(browserBundle, /即時去人聲中/);
-  assert.match(browserBundle, /HYBRID/);
-  assert.match(browserBundle, /AI 精修需要 WebGPU/);
+  assert.match(browserBundle, /載入本機 AI/);
+  assert.match(browserBundle, /目前僅用中央聲道抑制/);
+  assert.doesNotMatch(browserBundle, /HYBRID/);
+  assert.match(browserBundle, /AI 分離需要 WebGPU/);
   assert.match(browserBundle, /AI 引擎建立逾時/);
   const serverFiles = await readdir(new URL("../dist/server", import.meta.url), { recursive: true });
   assert.equal(serverFiles.some((path) => path.endsWith(".wasm")), false);

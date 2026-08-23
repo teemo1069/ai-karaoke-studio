@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { browserAssetBaseUrl } from "@/packages/audio-engine/src/browser-assets";
 import { LOCAL_AI_SAMPLE_RATE, safeDownloadName } from "@/packages/audio-engine/src/local-audio";
 import type { LocalSeparationMode, LocalSeparatorRequest, LocalSeparatorResponse } from "@/packages/audio-engine/src/local-separator-protocol";
 import {
@@ -136,6 +137,12 @@ export function FileSeparationPanel() {
       };
       worker.onmessageerror = () => finishWithError("本機 AI 通訊失敗，請重新整理後再試。");
       armWorkerTimeout(15_000, "AI Worker 啟動逾時，請重新整理後再試。");
+      const initializeRequest: LocalSeparatorRequest = {
+        type: "initialize",
+        backendPreference: "auto",
+        assetBaseUrl: browserAssetBaseUrl(),
+      };
+      worker.postMessage(initializeRequest);
       const request: LocalSeparatorRequest = { type: "separate", requestId, mode, left: left.buffer, right: right.buffer };
       worker.postMessage(request, [left.buffer, right.buffer]);
     } catch (caught) {

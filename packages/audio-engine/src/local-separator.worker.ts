@@ -21,10 +21,12 @@ const scope = globalThis as unknown as {
 let processor: DemucsProcessor | null = null;
 let initializing: Promise<void> | null = null;
 let activeRequestId = "";
+let assetBaseUrl = "";
 
 scope.onmessage = (event) => {
   const request = event.data;
   if (request.type === "initialize") {
+    assetBaseUrl = request.assetBaseUrl || assetBaseUrl;
     void initialize(request.backendPreference).catch((error) => postError(error));
     return;
   }
@@ -40,9 +42,10 @@ async function initialize(backendPreference: "auto" | "webgpu" | "wasm" = "auto"
     ort.env.wasm.numThreads = scope.crossOriginIsolated ? Math.min(4, hardwareConcurrency) : 1;
     ort.env.wasm.proxy = false;
     const runtimeOrigin = scope.location?.origin || scope.origin;
-    if (!runtimeOrigin || runtimeOrigin === "null") throw new Error("無法確認 AI 執行來源，請重新整理後再試。");
+    const runtimeBase = assetBaseUrl || (runtimeOrigin && runtimeOrigin !== "null" ? `${runtimeOrigin}/` : "");
+    if (!runtimeBase) throw new Error("無法確認 AI 執行來源，請重新整理後再試。");
     ort.env.wasm.wasmPaths = {
-      wasm: new URL("/wasm/ort-wasm-simd-threaded.asyncify.wasm", runtimeOrigin).href,
+      wasm: new URL("wasm/ort-wasm-simd-threaded.asyncify.wasm", runtimeBase).href,
     };
 
     const hasWebGpu = Boolean((scope.navigator as Navigator & { gpu?: unknown }).gpu);
