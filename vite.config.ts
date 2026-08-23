@@ -34,7 +34,7 @@ const localBindingConfig = {
     : [],
 };
 
-export default defineConfig(async () => {
+export default defineConfig(async ({ command }) => {
   // Keep Wrangler and Miniflare state project-local. These are non-secret tool
   // settings; application environment belongs in ignored `.env*` files.
   process.env.WRANGLER_WRITE_LOGS ??= "false";
@@ -43,6 +43,15 @@ export default defineConfig(async () => {
 
   // Wrangler snapshots its log path while the Cloudflare plugin is imported.
   const { cloudflare } = await import("@cloudflare/vite-plugin");
+  const bindingConfig = {
+    ...localBindingConfig,
+    assets: {
+      ...localBindingConfig.assets,
+      // In development Vite must serve virtual client modules before the
+      // Worker route. Production keeps the Worker-first SSR behavior.
+      run_worker_first: command === "build",
+    },
+  };
 
   return {
     server: {
@@ -58,7 +67,7 @@ export default defineConfig(async () => {
       cloudflare({
         viteEnvironment: { name: "rsc", childEnvironments: ["ssr"] },
         inspectorPort: false,
-        config: localBindingConfig,
+        config: bindingConfig,
       }),
     ],
   };

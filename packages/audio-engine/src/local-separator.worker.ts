@@ -32,7 +32,7 @@ scope.onmessage = (event) => {
 };
 scope.postMessage({ type: "booted" });
 
-async function initialize(backendPreference: "auto" | "wasm" = "auto"): Promise<void> {
+async function initialize(backendPreference: "auto" | "webgpu" | "wasm" = "auto"): Promise<void> {
   if (processor) return;
   if (initializing) return initializing;
   initializing = (async () => {
@@ -45,7 +45,9 @@ async function initialize(backendPreference: "auto" | "wasm" = "auto"): Promise<
       wasm: new URL("/wasm/ort-wasm-simd-threaded.asyncify.wasm", runtimeOrigin).href,
     };
 
-    const supportsWebGpu = backendPreference !== "wasm" && Boolean((scope.navigator as Navigator & { gpu?: unknown }).gpu);
+    const hasWebGpu = Boolean((scope.navigator as Navigator & { gpu?: unknown }).gpu);
+    if (backendPreference === "webgpu" && !hasWebGpu) throw new Error("此裝置未提供 WebGPU。");
+    const supportsWebGpu = backendPreference !== "wasm" && hasWebGpu;
     const backend = supportsWebGpu ? "WebGPU" : "WASM";
     const nextProcessor = new DemucsProcessor({
       ort,

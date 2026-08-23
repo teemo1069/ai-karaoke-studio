@@ -8,7 +8,7 @@ import {
   terminateLocalSeparatorWorker,
 } from "@/packages/audio-engine/src/local-separator-worker-loader";
 
-type Phase = "idle" | "decoding" | "model" | "separating" | "encoding" | "ready";
+type Phase = "idle" | "decoding" | "model" | "engine" | "separating" | "encoding" | "ready";
 type OutputStem = "vocals" | "instrumental" | "drums" | "bass" | "other";
 type OutputFile = { stem: OutputStem; url: string; downloadName: string };
 
@@ -24,10 +24,18 @@ const phaseLabels: Record<Phase, string> = {
   idle: "尚未開始",
   decoding: "讀取音訊",
   model: "載入 AI 模型",
+  engine: "建立 AI 引擎",
   separating: "AI 分離中",
   encoding: "製作 WAV",
   ready: "完成",
 };
+
+const FILE_DECODE_TIMEOUT_MS = 30_000;
+const FILE_READ_TIMEOUT_MS = 30_000;
+const FILE_MODEL_STALL_TIMEOUT_MS = 45_000;
+const FILE_ENGINE_TIMEOUT_MS = 90_000;
+const FILE_SEPARATION_STALL_TIMEOUT_MS = 180_000;
+const FILE_ENCODING_TIMEOUT_MS = 60_000;
 
 export function FileSeparationPanel() {
   const [file, setFile] = useState<File | null>(null);
@@ -39,6 +47,7 @@ export function FileSeparationPanel() {
   const [backend, setBackend] = useState("");
   const [results, setResults] = useState<OutputFile[]>([]);
   const workerRef = useRef<Worker | null>(null);
+  const workerTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const resultUrlsRef = useRef<string[]>([]);
   const localUrl = useMemo(() => file ? URL.createObjectURL(file) : "", [file]);
   const selectedSummary = file
@@ -47,6 +56,7 @@ export function FileSeparationPanel() {
 
   useEffect(() => () => { if (localUrl) URL.revokeObjectURL(localUrl); }, [localUrl]);
   useEffect(() => () => {
+    if (workerTimeoutRef.current !== null) clearTimeout(workerTimeoutRef.current);
     terminateLocalSeparatorWorker(workerRef.current);
     resultUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
   }, []);
@@ -80,12 +90,36 @@ export function FileSeparationPanel() {
     setProgress(3);
 
     try {
-      const context = new AudioContext({ sampleRate: LOCAL_AI_SAMPLE_RATE });
+      let encoded: ArrayBuffer;
+      try {
+        encoded = await withTimeout(
+          file.arrayBuffer(),
+          FILE_READ_TIMEOUT_MS,
+          "檔案讀取逾時，請重新選擇檔案。",
+        );
+      } catch (caught) {
+        const reason = caught instanceof Error ? caught.message : "無法讀取檔案。";
+        throw new Error(`檔案讀取失敗：${reason}`);
+      }
+      // File decoding does not need an output device. OfflineAudioContext also
+      // works on desktops without an active speaker and in automated QA.
+      let context: OfflineAudioContext;
+      try {
+        context = new OfflineAudioContext(1, 1, LOCAL_AI_SAMPLE_RATE);
+      } catch (caught) {
+        const reason = caught instanceof Error ? caught.message : "無法建立音訊引擎。";
+        throw new Error(`音訊引擎建立失敗：${reason}`);
+      }
       let audio: AudioBuffer;
       try {
-        audio = await context.decodeAudioData(await file.arrayBuffer());
-      } finally {
-        await context.close();
+        audio = await withTimeout(
+          context.decodeAudioData(encoded),
+          FILE_DECODE_TIMEOUT_MS,
+          "音訊解碼逾時，請改用較短的 MP3 或 WAV。",
+        );
+      } catch (caught) {
+        const reason = caught instanceof Error ? caught.message : "無法解碼音訊。";
+        throw new Error(`音訊解碼失敗：${reason}`);
       }
       const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8;
       const durationLimit = memory <= 4 ? 8 * 60 : 20 * 60;
@@ -101,6 +135,7 @@ export function FileSeparationPanel() {
         finishWithError(reason ? `本機 AI 啟動失敗：${reason}` : "本機 AI Worker 啟動失敗。");
       };
       worker.onmessageerror = () => finishWithError("本機 AI 通訊失敗，請重新整理後再試。");
+      armWorkerTimeout(15_000, "AI Worker 啟動逾時，請重新整理後再試。");
       const request: LocalSeparatorRequest = { type: "separate", requestId, mode, left: left.buffer, right: right.buffer };
       worker.postMessage(request, [left.buffer, right.buffer]);
     } catch (caught) {
@@ -112,28 +147,40 @@ export function FileSeparationPanel() {
     if (message.type === "booted") {
       setPhase("model");
       setProgress(5);
+      armWorkerTimeout(FILE_MODEL_STALL_TIMEOUT_MS, "AI 模型載入逾時，請檢查網路後重試。");
       return;
     }
     if (message.type === "model-progress") {
       const ratio = message.total > 0 ? message.loaded / message.total : 0;
       setPhase("model");
       setProgress(5 + Math.round(ratio * 25));
+      armWorkerTimeout(FILE_MODEL_STALL_TIMEOUT_MS, "AI 模型載入逾時，請檢查網路後重試。");
+      return;
+    }
+    if (message.type === "engine-progress") {
+      setBackend(message.backend);
+      setPhase("engine");
+      setProgress(30);
+      armWorkerTimeout(FILE_ENGINE_TIMEOUT_MS, "AI 引擎建立逾時，請使用支援 WebGPU 的 Chrome 或 Edge。 ");
       return;
     }
     if (message.type === "ready") {
       setBackend(message.backend);
       setPhase("separating");
-      setProgress(30);
+      setProgress(32);
+      armWorkerTimeout(FILE_SEPARATION_STALL_TIMEOUT_MS, "AI 分離逾時，請改用較短的音檔。");
       return;
     }
     if (message.type === "separation-progress" && message.requestId === requestId) {
       setPhase("separating");
-      setProgress(30 + Math.round(message.progress * 62));
+      setProgress(32 + Math.round(message.progress * 60));
+      armWorkerTimeout(FILE_SEPARATION_STALL_TIMEOUT_MS, "AI 分離逾時，請改用較短的音檔。");
       return;
     }
     if (message.type === "encoding" && message.requestId === requestId) {
       setPhase("encoding");
       setProgress(94);
+      armWorkerTimeout(FILE_ENCODING_TIMEOUT_MS, "WAV 製作逾時，請改用較短的音檔。");
       return;
     }
     if (message.type === "file-result" && message.requestId === requestId) {
@@ -147,6 +194,7 @@ export function FileSeparationPanel() {
       setPhase("ready");
       setProgress(100);
       setBusy(false);
+      clearWorkerTimeout();
       terminateLocalSeparatorWorker(workerRef.current);
       workerRef.current = null;
       return;
@@ -155,6 +203,7 @@ export function FileSeparationPanel() {
   }
 
   function cancel(): void {
+    clearWorkerTimeout();
     terminateLocalSeparatorWorker(workerRef.current);
     workerRef.current = null;
     setBusy(false);
@@ -163,12 +212,24 @@ export function FileSeparationPanel() {
   }
 
   function finishWithError(message: string): void {
+    clearWorkerTimeout();
     terminateLocalSeparatorWorker(workerRef.current);
     workerRef.current = null;
     setBusy(false);
     setPhase("idle");
     setProgress(0);
     setError(message);
+  }
+
+  function armWorkerTimeout(milliseconds: number, message: string): void {
+    clearWorkerTimeout();
+    workerTimeoutRef.current = setTimeout(() => finishWithError(message.trim()), milliseconds);
+  }
+
+  function clearWorkerTimeout(): void {
+    if (workerTimeoutRef.current === null) return;
+    clearTimeout(workerTimeoutRef.current);
+    workerTimeoutRef.current = null;
   }
 
   return <section className="workspace-grid separation-workspace">
@@ -205,4 +266,18 @@ function createRequestId(): string {
 function readableDecodeError(message: string): string {
   if (/decode|encoding|format|supported/i.test(message)) return "瀏覽器無法讀取這個格式，請改用 MP3、WAV、FLAC 或 M4A。";
   return message;
+}
+
+async function withTimeout<T>(promise: Promise<T>, milliseconds: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), milliseconds);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }

@@ -4,7 +4,7 @@ export const LOCAL_MODEL_URL = "https://huggingface.co/timcsy/demucs-web-onnx/re
 export const LOCAL_MODEL_CACHE = "ai-karaoke-model-v1";
 
 export type LocalSeparatorRequest =
-  | { type: "initialize"; backendPreference?: "auto" | "wasm" }
+  | { type: "initialize"; backendPreference?: "auto" | "webgpu" | "wasm" }
   | {
       type: "separate";
       requestId: string;

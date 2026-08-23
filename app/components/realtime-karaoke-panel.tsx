@@ -139,7 +139,7 @@ export function RealtimeKaraokePanel() {
     const client = new LocalRealtimeAiClient({
       onStatus: (next, message) => {
         setStatus(next);
-        if (message) setDetail(next === "running" ? message : `即時抑制中・${message}`);
+        if (message) setDetail(message);
         if (next === "error") {
           setError(`AI 精修未啟動，已維持即時人聲抑制。${message ? ` ${message}` : ""}`);
           clientRef.current = null;
@@ -199,7 +199,7 @@ export function RealtimeKaraokePanel() {
     </article>
 
     <article className="panel realtime-control">
-      <div className="panel-heading"><span className="step-number">03</span><div><h2>本機 AI</h2><p>約 6 秒緩衝</p></div></div>
+      <div className="panel-heading"><span className="step-number">03</span><div><h2>本機 AI</h2><p>即時抑制・AI 精修</p></div></div>
       <div className="engine-state"><div><span className={`engine-light ${status}`} /><strong>{statusText[status]}</strong><small>{detail}</small></div><b>{status === "running" ? "HTDemucs" : active ? "HYBRID" : "LOCAL"}</b></div>
       <p className="privacy-note">聲音只在此裝置處理，不會上傳。</p>
       <div className="action-row"><button type="button" className="primary-action" disabled={!sourcesReady || active} onClick={startAi}>開始即時 AI</button><button type="button" className="stop-action" disabled={!active} onClick={stopAi}>停止 AI</button></div>
