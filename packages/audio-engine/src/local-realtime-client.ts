@@ -1,11 +1,17 @@
 import { LOCAL_AI_SEGMENT_SAMPLES } from "./local-audio";
 import { browserAssetBaseUrl, browserAssetUrl } from "./browser-assets";
+import { clampKeyShift } from "./key-shift";
 import type { LocalSeparatorRequest, LocalSeparatorResponse } from "./local-separator-protocol";
 import { createLocalSeparatorWorker, terminateLocalSeparatorWorker } from "./local-separator-worker-loader";
+import type { PitchShiftStage } from "./pitch-shift";
 import type { RealtimeClientStatus } from "./realtime-client";
+
+export type PitchShiftFactory = (context: AudioContext, initialSemitones: number) => Promise<PitchShiftStage>;
 
 export type LocalRealtimeClientOptions = {
   microphoneGain?: number;
+  keyShift?: number;
+  pitchShiftFactory?: PitchShiftFactory;
   modelStallTimeoutMs?: number;
   engineTimeoutMs?: number;
   inferenceTimeoutMs?: number;
@@ -28,6 +34,7 @@ export class LocalRealtimeAiClient {
   private micSource: MediaStreamAudioSourceNode | null = null;
   private micGain: GainNode | null = null;
   private outputGain: GainNode | null = null;
+  private pitchStage: PitchShiftStage | null = null;
   private silent: GainNode | null = null;
   private left = new Float32Array(LOCAL_AI_SEGMENT_SAMPLES);
   private right = new Float32Array(LOCAL_AI_SEGMENT_SAMPLES);
@@ -41,9 +48,11 @@ export class LocalRealtimeAiClient {
   private startupTimer: ReturnType<typeof setTimeout> | null = null;
   private inferenceTimer: ReturnType<typeof setTimeout> | null = null;
   private realtimeOnly = false;
+  private keyShift: number;
 
   constructor(options: LocalRealtimeClientOptions = {}) {
     this.options = options;
+    this.keyShift = clampKeyShift(options.keyShift ?? 0);
   }
 
   async start(musicStream: MediaStream, microphoneStream: MediaStream | null): Promise<void> {
@@ -56,14 +65,17 @@ export class LocalRealtimeAiClient {
     await addInlineAudioWorklet(context, browserAssetUrl("worklets/pcm-capture-processor.js"));
     await context.resume();
 
+    const pitchShiftFactory = this.options.pitchShiftFactory ?? createDefaultPitchShiftStage;
+    this.pitchStage = await pitchShiftFactory(context, this.keyShift);
     this.outputGain = context.createGain();
     this.outputGain.gain.value = 0.92;
-    this.outputGain.connect(context.destination);
+    this.outputGain.connect(this.pitchStage.input);
+    this.pitchStage.output.connect(context.destination);
     if (microphoneStream?.getAudioTracks().length) {
       this.micGain = context.createGain();
       this.micGain.gain.value = this.options.microphoneGain ?? 0.85;
       this.micSource = context.createMediaStreamSource(microphoneStream);
-      this.micSource.connect(this.micGain).connect(this.outputGain);
+      this.micSource.connect(this.micGain).connect(context.destination);
     }
 
     this.musicSource = context.createMediaStreamSource(musicStream);
@@ -88,6 +100,11 @@ export class LocalRealtimeAiClient {
       const message = error instanceof Error ? error.message : "AI Worker 啟動失敗。";
       this.continueRealtimeOnly(`目前僅用中央聲道抑制・${message}`);
     }
+  }
+
+  setKeyShift(semitones: number): void {
+    this.keyShift = clampKeyShift(semitones);
+    this.pitchStage?.setSemitones(this.keyShift);
   }
 
   private async launchWorker(backendPreference: "webgpu"): Promise<void> {
@@ -283,9 +300,11 @@ export class LocalRealtimeAiClient {
     this.micSource?.disconnect();
     this.micGain?.disconnect();
     this.outputGain?.disconnect();
+    this.pitchStage?.disconnect();
     this.silent?.disconnect();
     terminateLocalSeparatorWorker(this.worker);
     this.worker = null;
+    this.pitchStage = null;
     if (this.context && this.context.state !== "closed") await this.context.close();
     this.context = null;
     this.pending = [];
@@ -307,6 +326,14 @@ export class LocalRealtimeAiClient {
     clearTimeout(this.inferenceTimer);
     this.inferenceTimer = null;
   }
+}
+
+async function createDefaultPitchShiftStage(
+  context: AudioContext,
+  initialSemitones: number,
+): Promise<PitchShiftStage> {
+  const { createPitchShiftStage } = await import("./pitch-shift");
+  return createPitchShiftStage(context, initialSemitones);
 }
 
 export function supportsWebGpu(target: Navigator = navigator): boolean {

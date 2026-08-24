@@ -3,6 +3,12 @@
 import { useEffect, useRef, useState } from "react";
 import { LocalRealtimeAiClient } from "@/packages/audio-engine/src/local-realtime-client";
 import {
+  MAX_KEY_SHIFT,
+  MIN_KEY_SHIFT,
+  clampKeyShift,
+  formatKeyShift,
+} from "@/packages/audio-engine/src/key-shift";
+import {
   CapturedTabMonitor,
   captureKaraokeSources,
   captureMicrophone,
@@ -33,6 +39,7 @@ export function RealtimeKaraokePanel() {
   const [preparing, setPreparing] = useState(false);
   const [active, setActive] = useState(false);
   const [engineMode, setEngineMode] = useState<EngineMode>("idle");
+  const [keyShift, setKeyShift] = useState(0);
   const sourcesRef = useRef<CapturedSources | null>(null);
   const monitorRef = useRef<CapturedTabMonitor | null>(null);
   const clientRef = useRef<LocalRealtimeAiClient | null>(null);
@@ -55,7 +62,7 @@ export function RealtimeKaraokePanel() {
 
       const sources = await captureKaraokeSources(microphoneEnabled);
       sourcesRef.current = sources;
-      const monitor = await CapturedTabMonitor.create(sources.music);
+      const monitor = await CapturedTabMonitor.create(sources.music, keyShift);
       monitorRef.current = monitor;
       const audioTrack = sources.music.getAudioTracks()[0];
       audioTrack.addEventListener("ended", () => {
@@ -88,6 +95,13 @@ export function RealtimeKaraokePanel() {
     } finally {
       setPreparing(false);
     }
+  }
+
+  function changeKeyShift(value: number): void {
+    const next = clampKeyShift(value);
+    setKeyShift(next);
+    monitorRef.current?.setKeyShift(next);
+    clientRef.current?.setKeyShift(next);
   }
 
   async function changeMicrophone(enabled: boolean): Promise<void> {
@@ -141,6 +155,7 @@ export function RealtimeKaraokePanel() {
     setEngineMode("loading");
     setDetail("已啟動即時人聲抑制・準備 AI 精修");
     const client = new LocalRealtimeAiClient({
+      keyShift,
       onStatus: (next, message) => {
         setStatus(next);
         if (message) setDetail(message);
@@ -213,6 +228,14 @@ export function RealtimeKaraokePanel() {
     <article className="panel realtime-control">
       <div className="panel-heading"><span className="step-number">03</span><div><h2>本機 AI</h2><p>即時抑制・AI 精修</p></div></div>
       <div className="engine-state"><div><span className={`engine-light ${status}`} /><strong>{statusText[status]}</strong><small>{detail}</small></div><b>{engineMode === "ai" ? "HTDemucs" : engineMode === "loading" ? "載入中" : engineMode === "dsp" ? "DSP" : "LOCAL"}</b></div>
+      <div className="key-control" role="group" aria-label="升降 Key">
+        <div className="key-copy"><strong>升降 Key</strong><small>速度不變</small></div>
+        <div className="key-stepper">
+          <button type="button" aria-label="降 Key" disabled={preparing || keyShift <= MIN_KEY_SHIFT} onClick={() => changeKeyShift(keyShift - 1)}>−</button>
+          <button type="button" className="key-value" aria-label="回到原調" disabled={preparing || keyShift === 0} onClick={() => changeKeyShift(0)}>{formatKeyShift(keyShift)}</button>
+          <button type="button" aria-label="升 Key" disabled={preparing || keyShift >= MAX_KEY_SHIFT} onClick={() => changeKeyShift(keyShift + 1)}>＋</button>
+        </div>
+      </div>
       <p className="privacy-note">聲音只在此裝置處理，不會上傳。</p>
       <div className="action-row"><button type="button" className="primary-action" disabled={!sourcesReady || active} onClick={startAi}>開始即時 AI</button><button type="button" className="stop-action" disabled={!active} onClick={stopAi}>停止 AI</button></div>
       {error && <p className="error-message">{error}</p>}

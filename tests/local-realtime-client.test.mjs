@@ -21,6 +21,7 @@ test("live mode never starts the slow WASM engine when WebGPU is unavailable", a
   const statuses = [];
   let fallbacks = 0;
   const client = new LocalRealtimeAiClient({
+    pitchShiftFactory: mocks.pitchShiftFactory,
     onStatus: (status, detail) => statuses.push({ status, detail }),
     onFallback: () => { fallbacks += 1; },
   });
@@ -41,6 +42,7 @@ test("a stalled WebGPU engine falls back instead of waiting indefinitely", async
   const statuses = [];
   let fallbacks = 0;
   const client = new LocalRealtimeAiClient({
+    pitchShiftFactory: mocks.pitchShiftFactory,
     modelStallTimeoutMs: 100,
     engineTimeoutMs: 5,
     onStatus: (status, detail) => statuses.push({ status, detail }),
@@ -71,6 +73,7 @@ test("slow inference also returns to immediate vocal reduction", async (context)
   const statuses = [];
   let fallbacks = 0;
   const client = new LocalRealtimeAiClient({
+    pitchShiftFactory: mocks.pitchShiftFactory,
     modelStallTimeoutMs: 100,
     inferenceTimeoutMs: 5,
     onStatus: (status, detail) => statuses.push({ status, detail }),
@@ -94,6 +97,31 @@ test("slow inference also returns to immediate vocal reduction", async (context)
   await client.stop();
 });
 
+test("key shifting affects accompaniment while microphone bypasses the pitch stage", async (context) => {
+  const mocks = installBrowserAudioMocks(context, { webGpu: false });
+  const microphoneStream = { getAudioTracks: () => [{ kind: "audio" }] };
+  const client = new LocalRealtimeAiClient({
+    keyShift: 2,
+    pitchShiftFactory: mocks.pitchShiftFactory,
+  });
+
+  await client.start(mocks.musicStream, microphoneStream);
+
+  const stage = mocks.pitchStages[0];
+  assert.equal(stage.initialSemitones, 2);
+  client.setKeyShift(99);
+  assert.deepEqual(stage.semitoneChanges, [6]);
+
+  const microphoneSource = mocks.sourceNodes.find((node) => node.stream === microphoneStream);
+  const microphoneGain = microphoneSource.connections[0];
+  assert.equal(microphoneGain.connections.includes(mocks.destination), true);
+  assert.equal(microphoneGain.connections.includes(stage.input), false);
+  assert.equal(stage.input.incoming.length, 1, "only AI accompaniment enters the pitch stage");
+
+  await client.stop();
+  assert.equal(stage.disconnected, true);
+});
+
 function installBrowserAudioMocks(context, { webGpu }) {
   const descriptors = new Map([
     ["navigator", Object.getOwnPropertyDescriptor(globalThis, "navigator")],
@@ -106,22 +134,36 @@ function installBrowserAudioMocks(context, { webGpu }) {
   const originalCreateObjectUrl = URL.createObjectURL;
   const originalRevokeObjectUrl = URL.revokeObjectURL;
   const workers = [];
+  const sourceNodes = [];
+  const pitchStages = [];
 
   class AudioNodeMock {
-    connect(destination) { return destination; }
+    connections = [];
+    incoming = [];
+    connect(destination) {
+      this.connections.push(destination);
+      destination.incoming?.push(this);
+      return destination;
+    }
     disconnect() {}
   }
   class GainNodeMock extends AudioNodeMock {
     gain = { value: 1 };
   }
+  const destination = new AudioNodeMock();
   class AudioContextMock {
     state = "running";
     sampleRate = 44_100;
     currentTime = 0;
-    destination = new AudioNodeMock();
+    destination = destination;
     audioWorklet = { addModule: async () => {} };
     createGain() { return new GainNodeMock(); }
-    createMediaStreamSource() { return new AudioNodeMock(); }
+    createMediaStreamSource(stream) {
+      const node = new AudioNodeMock();
+      node.stream = stream;
+      sourceNodes.push(node);
+      return node;
+    }
     async resume() {}
     async close() { this.state = "closed"; }
   }
@@ -160,6 +202,20 @@ function installBrowserAudioMocks(context, { webGpu }) {
   URL.createObjectURL = () => "blob:https://example.test/local-ai";
   URL.revokeObjectURL = () => {};
 
+  const pitchShiftFactory = async (_audioContext, initialSemitones) => {
+    const stage = {
+      input: new AudioNodeMock(),
+      output: new AudioNodeMock(),
+      initialSemitones,
+      semitoneChanges: [],
+      disconnected: false,
+      setSemitones(value) { this.semitoneChanges.push(value); },
+      disconnect() { this.disconnected = true; },
+    };
+    pitchStages.push(stage);
+    return stage;
+  };
+
   context.after(() => {
     for (const [name, descriptor] of descriptors) {
       if (descriptor) Object.defineProperty(globalThis, name, descriptor);
@@ -173,5 +229,9 @@ function installBrowserAudioMocks(context, { webGpu }) {
   return {
     musicStream: { getAudioTracks: () => [{ kind: "audio" }] },
     workers,
+    destination,
+    pitchShiftFactory,
+    pitchStages,
+    sourceNodes,
   };
 }

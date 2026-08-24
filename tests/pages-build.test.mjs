@@ -16,6 +16,11 @@ test("GitHub Pages build is the complete app and never redirects to ChatGPT Site
   assert.equal(files.includes("wasm/ort-wasm-simd-threaded.asyncify.wasm"), true);
   assert.equal(files.includes("taiwan-cinema-karaoke.webp"), true);
   assert.equal(files.includes(".nojekyll"), true);
+  assert.equal(
+    files.some((path) => path.includes("soundtouch-processor") && path.endsWith(".js")),
+    true,
+    "the tempo-preserving pitch worklet must be deployed",
+  );
 
   const worker = await stat(new URL("workers/local-separator.js", root));
   const wasm = await stat(new URL("wasm/ort-wasm-simd-threaded.asyncify.wasm", root));
@@ -29,5 +34,8 @@ test("GitHub Pages build is the complete app and never redirects to ChatGPT Site
   const bundle = scripts.join("\n");
   assert.match(bundle, /workers\/local-separator\.js/);
   assert.match(bundle, /worklets\/pcm-capture-processor\.js/);
+  assert.match(bundle, /升降 Key/);
+  assert.match(bundle, /速度不變/);
+  assert.match(bundle, /pitchSemitones/);
   assert.doesNotMatch(bundle, /chatgpt\.site/i);
 });

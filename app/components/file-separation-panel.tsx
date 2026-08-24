@@ -248,7 +248,7 @@ export function FileSeparationPanel() {
 
     <article className="panel settings-panel">
       <div className="panel-heading"><span className="step-number">02</span><div><h2>輸出音軌</h2><p>HTDemucs 本機 AI</p></div></div>
-      <fieldset><legend>音軌</legend><div className="segmented"><button disabled={busy} type="button" className={mode === "two_stem" ? "active" : ""} onClick={() => setMode("two_stem")}>人聲＋伴奏</button><button disabled={busy} type="button" className={mode === "four_stem" ? "active" : ""} onClick={() => setMode("four_stem")}>四軌</button></div></fieldset>
+      <fieldset><legend>音軌</legend><div className="segmented"><button disabled={busy} type="button" aria-pressed={mode === "two_stem"} className={mode === "two_stem" ? "active" : ""} onClick={() => setMode("two_stem")}>人聲＋伴奏</button><button disabled={busy} type="button" aria-pressed={mode === "four_stem"} className={mode === "four_stem" ? "active" : ""} onClick={() => setMode("four_stem")}>四軌</button></div></fieldset>
       <p className="privacy-note">AI 在此裝置執行，不需帳號或 API Key。</p>
       <button className="primary-action" type="button" disabled={!file || busy} onClick={startSeparation}>{busy ? phaseLabels[phase] : "開始 AI 分離"}</button>
       {busy && <button className="cancel-action" type="button" onClick={cancel}>取消</button>}

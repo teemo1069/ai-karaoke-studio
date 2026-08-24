@@ -482,6 +482,33 @@ legend { margin-bottom: 9px; color: #695541; font-size: 11px; font-weight: 800; 
 .engine-light.connecting, .engine-light.buffering { background: var(--gold-light); animation: pulse 1s infinite; }
 .engine-light.running { background: var(--gold-light); box-shadow: 0 0 18px rgb(210 171 103 / .8); }
 .engine-light.error { background: var(--wine); }
+.key-control {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  margin-top: 15px;
+  border: 1px solid var(--line-paper);
+  padding: 12px 14px;
+  background: rgb(255 255 255 / .1);
+}
+.key-copy { display: grid; gap: 3px; }
+.key-copy strong { color: var(--wine-dark); font-family: var(--display); font-size: 15px; }
+.key-copy small { color: #725d48; font-size: 11px; }
+.key-stepper { display: grid; grid-template-columns: 42px 72px 42px; gap: 6px; }
+.key-stepper button {
+  min-height: 40px;
+  border: 1px solid #70563f;
+  color: var(--wine-dark);
+  background: transparent;
+  cursor: pointer;
+  font: 900 19px/1 var(--display);
+}
+.key-stepper button:hover:not(:disabled), .key-stepper button:focus-visible { color: var(--paper-light); background: var(--wine); }
+.key-stepper button:focus-visible { outline: 3px solid rgb(184 135 63 / .42); outline-offset: 2px; }
+.key-stepper button:disabled { cursor: not-allowed; opacity: .35; }
+.key-stepper .key-value { color: var(--paper-light); background: var(--charcoal); font-size: 14px; }
+.key-stepper .key-value:disabled { color: var(--paper-light); opacity: 1; }
 .service-notice { display: grid; gap: 4px; margin: 14px 0 0; border: 1px solid rgb(111 36 40 / .28); padding: 14px 15px; background: rgb(111 36 40 / .075); }
 .service-notice strong { color: var(--wine-dark); font-family: var(--display); font-size: 14px; }
 .service-notice span { color: #6d5844; font-size: 12px; line-height: 1.6; }
@@ -571,6 +598,8 @@ legend { margin-bottom: 9px; color: #695541; font-size: 11px; font-weight: 800; 
   .panel-heading h2 { font-size: 21px; }
   .step-number { width: 47px; height: 47px; }
   .job-meta { grid-template-columns: 1fr; }
+  .key-control { align-items: stretch; flex-direction: column; }
+  .key-stepper { grid-template-columns: 1fr 1.4fr 1fr; }
   .action-row { flex-direction: column; }
   .stop-action { width: 100%; }
   .studio-footer { display: grid; gap: 7px; text-align: center; }

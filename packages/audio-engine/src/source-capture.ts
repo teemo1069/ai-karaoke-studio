@@ -1,3 +1,5 @@
+import type { PitchShiftStage } from "./pitch-shift";
+
 export type CapturedSources = { music: MediaStream; microphone: MediaStream | null };
 
 // Keep only a trace of the centre channel while the AI engine is starting.
@@ -66,6 +68,7 @@ export class CapturedTabMonitor {
   private readonly originalGain: GainNode;
   private readonly reducedGain: GainNode;
   private readonly monitorGain: GainNode;
+  private readonly pitchStage: PitchShiftStage;
   private readonly processingNodes: AudioNode[];
 
   private constructor(
@@ -74,6 +77,7 @@ export class CapturedTabMonitor {
     originalGain: GainNode,
     reducedGain: GainNode,
     monitorGain: GainNode,
+    pitchStage: PitchShiftStage,
     processingNodes: AudioNode[],
   ) {
     this.context = context;
@@ -81,10 +85,11 @@ export class CapturedTabMonitor {
     this.originalGain = originalGain;
     this.reducedGain = reducedGain;
     this.monitorGain = monitorGain;
+    this.pitchStage = pitchStage;
     this.processingNodes = processingNodes;
   }
 
-  static async create(stream: MediaStream): Promise<CapturedTabMonitor> {
+  static async create(stream: MediaStream, initialKeyShift = 0): Promise<CapturedTabMonitor> {
     const context = new AudioContext({ latencyHint: "interactive", sampleRate: 44_100 });
     const source = context.createMediaStreamSource(stream);
     const originalGain = context.createGain();
@@ -115,7 +120,16 @@ export class CapturedTabMonitor {
     sideToLeft.gain.value = CENTER_REDUCTION_SIDE_GAIN;
     sideToRight.gain.value = -CENTER_REDUCTION_SIDE_GAIN;
 
-    source.connect(originalGain).connect(monitorGain);
+    let pitchStage: PitchShiftStage;
+    try {
+      const { createPitchShiftStage } = await import("./pitch-shift");
+      pitchStage = await createPitchShiftStage(context, initialKeyShift);
+    } catch (error) {
+      await context.close();
+      throw error;
+    }
+
+    source.connect(originalGain).connect(pitchStage.input);
     source.connect(splitter);
     splitter.connect(midFromLeft, 0);
     splitter.connect(midFromRight, 1);
@@ -130,7 +144,8 @@ export class CapturedTabMonitor {
     midResidual.connect(midToRight).connect(merger, 0, 1);
     sideSum.connect(sideToLeft).connect(merger, 0, 0);
     sideSum.connect(sideToRight).connect(merger, 0, 1);
-    merger.connect(reducedGain).connect(monitorGain);
+    merger.connect(reducedGain).connect(pitchStage.input);
+    pitchStage.output.connect(monitorGain);
     monitorGain.connect(context.destination);
     await context.resume();
     return new CapturedTabMonitor(
@@ -139,6 +154,7 @@ export class CapturedTabMonitor {
       originalGain,
       reducedGain,
       monitorGain,
+      pitchStage,
       [splitter, merger, midFromLeft, midFromRight, sideFromLeft, sideFromRight, midSum, sideSum, midResidual, midToLeft, midToRight, sideToLeft, sideToRight],
     );
   }
@@ -157,11 +173,16 @@ export class CapturedTabMonitor {
     this.monitorGain.gain.setTargetAtTime(Math.max(0, Math.min(1, volume)), now, 0.04);
   }
 
+  setKeyShift(semitones: number): void {
+    this.pitchStage.setSemitones(semitones);
+  }
+
   async close(): Promise<void> {
     this.source.disconnect();
     this.originalGain.disconnect();
     this.reducedGain.disconnect();
     this.monitorGain.disconnect();
+    this.pitchStage.disconnect();
     this.processingNodes.forEach((node) => node.disconnect());
     if (this.context.state !== "closed") await this.context.close();
   }

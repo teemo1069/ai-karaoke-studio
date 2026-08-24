@@ -24,6 +24,9 @@ test("renders the AI Karaoke Studio product shell", async () => {
   assert.match(browserBundle, /workers\/local-separator\.js/);
   assert.match(browserBundle, /createObjectURL/);
   assert.match(browserBundle, /麥克風自由開關/);
+  assert.match(browserBundle, /升降 Key/);
+  assert.match(browserBundle, /速度不變/);
+  assert.match(browserBundle, /pitchSemitones/);
   assert.match(browserBundle, /載入本機 AI/);
   assert.match(browserBundle, /目前僅用中央聲道抑制/);
   assert.doesNotMatch(browserBundle, /HYBRID/);
@@ -31,6 +34,10 @@ test("renders the AI Karaoke Studio product shell", async () => {
   assert.match(browserBundle, /AI 引擎建立逾時/);
   const serverFiles = await readdir(new URL("../dist/server", import.meta.url), { recursive: true });
   assert.equal(serverFiles.some((path) => path.endsWith(".wasm")), false);
+  assert.equal(
+    clientFiles.some((path) => path.includes("soundtouch-processor") && path.endsWith(".js")),
+    true,
+  );
 
   const workerUrl = new URL("../dist/server/index.js", import.meta.url);
   workerUrl.searchParams.set("test", `${process.pid}-${Date.now()}`);
@@ -70,6 +77,7 @@ test("renders the AI Karaoke Studio product shell", async () => {
   assert.match(html, /即時 AI KTV/);
   assert.match(html, /AI 音軌分離/);
   assert.match(html, /麥克風自由開關/);
+  assert.match(html, /升降 Key/);
   assert.match(html, /未開啟/);
   assert.match(html, /本機運算・音訊不上傳/);
   assert.doesNotMatch(html, /等待 AI Worker/);
